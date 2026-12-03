@@ -1,19 +1,28 @@
 //! The Horizon home screen (firmware 2.00, 2006): a horizontal bar of
-//! categories with a vertical list of items under the focused one, over a
-//! background that follows the time of day.
+//! category names with a vertical list of art tiles under the focused one,
+//! over a background that follows the time of day and takes a tint from the
+//! focused tile's art.
 
 use chrono::{Datelike, Local, Timelike};
 use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect, SpreadMode, Transform};
 
+use crate::art::{self, Art, Placeholder};
 use crate::audio::{Audio, Tone, SCALE};
 use crate::config::{BayB, Console};
-use crate::gfx::{self, darken, fill_rounded, icon, Align, Icon, Rgba, Text, Weight, H, W};
+use crate::gfx::{self, darken, fill_rounded, Align, Rgba, Text, Weight, H, W};
 use crate::input::Action;
 
-const BAR_Y: f32 = 150.0;
-const FOCUS_X: f32 = 196.0;
-const CAT_SPACING: f32 = 104.0;
-const ITEM_Y: f32 = 238.0;
+/// Left edge of the tile column, and of the focused category's label.
+const LEFT: f32 = 120.0;
+/// Baseline of the category labels.
+const BAR_Y: f32 = 132.0;
+/// Top of the focused tile.
+const SEL_TOP: f32 = 160.0;
+/// Items scrolled past stack upwards from here, above the bar.
+const ABOVE_BOTTOM: f32 = 96.0;
+const LABEL_GAP: f32 = 30.0;
+const FOCUS_LABEL: f32 = 26.0;
+const REST_LABEL: f32 = 16.0;
 
 #[derive(Clone)]
 pub struct Panel {
@@ -32,49 +41,66 @@ enum Act {
 struct Item {
     title: String,
     sub: String,
-    icon: Icon,
+    art: Art,
     act: Act,
+    /// Animated top edge and focus amount (0..1).
+    y: f32,
+    f: f32,
 }
 
 struct Category {
     name: &'static str,
-    icon: Icon,
     items: Vec<Item>,
     sel: usize,
-    pos: f32,
+    /// Label widths at focused and resting sizes.
+    widths: (f32, f32),
+    /// Animated label x and focus amount.
+    x: f32,
+    f: f32,
 }
 
 pub struct Home {
     cats: Vec<Category>,
     cat: usize,
-    cat_pos: f32,
+    cat_vis: f32,
     time: f32,
     fade_in: f32,
+    tint: [f32; 3],
     panel: Option<(Panel, f32)>,
     toast: Option<(String, f32)>,
     fake_hour: Option<f32>,
-}
-
-fn item(title: &str, sub: impl Into<String>, icon: Icon, act: Act) -> Item {
-    Item { title: title.into(), sub: sub.into(), icon, act }
 }
 
 fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
     r.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
 
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 impl Home {
-    pub fn new(console: &Console, fake_hour: Option<f32>) -> Home {
+    pub fn new(console: &Console, fake_hour: Option<f32>, text: &mut Text) -> Home {
+        let mut item = |title: &str, sub: String, ph: Placeholder, act: Act| Item {
+            title: title.into(),
+            sub,
+            art: art::placeholder(ph, text),
+            act,
+            y: 0.0,
+            f: 0.0,
+        };
         let storage = console.storage_mb();
         let need_storage = "Requires an HDD or Network module in Bay B".to_string();
+        let online = console.has_network();
 
         let games = vec![
-            item("Bay A", "No disc inserted", Icon::Disc,
+            item("Bay A", "No disc inserted".into(), Placeholder::NoDisc,
                  Act::Unavailable("Insert a game disc into Bay A".into())),
             item("Installed Games",
                  if storage.is_some() { "No games installed".into() } else { need_storage.clone() },
-                 Icon::Installed, Act::Unavailable(if storage.is_some() { "No games installed".into() } else { need_storage.clone() })),
-            item("Saved Data", "Internal flash · 16 MB", Icon::Save, Act::Panel(Panel {
+                 Placeholder::InstalledGames,
+                 Act::Unavailable(if storage.is_some() { "No games installed".into() } else { need_storage.clone() })),
+            item("Saved Data", "Internal flash · 16 MB".into(), Placeholder::SavedData, Act::Panel(Panel {
                 title: "Saved Data".into(),
                 rows: rows(&[("Internal flash", "16 MB, 0 saves"), ("Intella Key", "Not inserted")]),
                 note: Some("Insert an Intella Key into the front panel to copy saves.".into()),
@@ -82,21 +108,23 @@ impl Home {
         ];
 
         let music = vec![
-            item("CD Player", "No disc in Bay A", Icon::Disc,
+            item("CD Player", "No disc in Bay A".into(), Placeholder::EmptyCd,
                  Act::Unavailable("Insert an audio CD into Bay A".into())),
             item("Music Library",
-                 if console.bay_b == BayB::Hdd { "No music copied yet".into() } else { "Requires an HDD module in Bay B".to_string() },
-                 Icon::Library, Act::Unavailable("Copy CDs to the hard drive to build a library".into())),
+                 if console.bay_b == BayB::Hdd { "No music copied yet".into() } else { "Requires an HDD module in Bay B".into() },
+                 Placeholder::MusicLibrary,
+                 Act::Unavailable("Copy CDs to the hard drive to build a library".into())),
         ];
 
-        let online = console.has_network();
         let store = vec![
             item("Intella Store",
-                 if online { "Browse games and add-ons" } else { "Requires the Network module or a Tandem Slim" },
-                 Icon::Store,
+                 if online { "Browse games and add-ons".into() } else { "Requires the Network module or a Tandem Slim".into() },
+                 Placeholder::Store,
                  Act::Unavailable(if online { "The store is not open yet".into() } else { "No network hardware: fit the Network module in Bay B".into() })),
-            item("Downloads", "No downloads", Icon::Download, Act::Unavailable("Nothing is downloading".into())),
-            item("Network Status", if online { "Not connected" } else { "No network hardware" }, Icon::Globe,
+            item("Downloads", "No downloads".into(), Placeholder::Downloads,
+                 Act::Unavailable("Nothing is downloading".into())),
+            item("Network Status", if online { "Not connected".into() } else { "No network hardware".into() },
+                 Placeholder::Network { online },
                  Act::Panel(Panel {
                      title: "Network Status".into(),
                      rows: rows(&[
@@ -108,7 +136,7 @@ impl Home {
         ];
 
         let system = vec![
-            item("System Settings", "Display, audio, date and time", Icon::Settings, Act::Panel(Panel {
+            item("System Settings", "Display, audio, date and time".into(), Placeholder::Settings, Act::Panel(Panel {
                 title: "System Settings".into(),
                 rows: vec![
                     ("Video output".into(), console.signal.name().into()),
@@ -118,21 +146,22 @@ impl Home {
                 ],
                 note: Some("Settings are read-only in this firmware preview.".into()),
             })),
-            item("Bay B", console.bay_b.name(), Icon::Module, Act::Panel(Panel {
-                title: "Bay B".into(),
-                rows: vec![
-                    ("Module".into(), console.bay_b.name().into()),
-                    ("Storage".into(), storage.map(|m| format!("{} GB", m / 1000)).unwrap_or("None".into())),
-                    ("Rear ports".into(), match console.bay_b {
-                        BayB::Network => "Ethernet, phone line".into(),
-                        BayB::MediaTv => "Aerial in".into(),
-                        _ => "None".into(),
-                    }),
-                ],
-                note: None,
-            })),
+            item("Bay B", console.bay_b.name().into(), Placeholder::BayB { fitted: console.bay_b != BayB::Empty },
+                 Act::Panel(Panel {
+                     title: "Bay B".into(),
+                     rows: vec![
+                         ("Module".into(), console.bay_b.name().into()),
+                         ("Storage".into(), storage.map(|m| format!("{} GB", m / 1000)).unwrap_or("None".into())),
+                         ("Rear ports".into(), match console.bay_b {
+                             BayB::Network => "Ethernet, phone line".into(),
+                             BayB::MediaTv => "Aerial in".into(),
+                             _ => "None".into(),
+                         }),
+                     ],
+                     note: None,
+                 })),
             item("System Information", format!("{} · Firmware {}", console.model.number(), console.firmware.version()),
-                 Icon::Info, Act::Panel(Panel {
+                 Placeholder::SystemInfo, Act::Panel(Panel {
                      title: "System Information".into(),
                      rows: vec![
                          ("Model".into(), format!("Intella {} ({})", console.model.name(), console.model.number())),
@@ -145,27 +174,93 @@ impl Home {
                      ],
                      note: None,
                  })),
-            item("Creator Mode", "Insert a Creator Mode disc", Icon::Creator,
+            item("Creator Mode", "Insert a Creator Mode disc".into(), Placeholder::Creator,
                  Act::Unavailable("Creator Mode starts from its own disc in Bay A".into())),
         ];
 
-        let cats = vec![
-            Category { name: "System", icon: Icon::System, items: system, sel: 0, pos: 0.0 },
-            Category { name: "Music", icon: Icon::Music, items: music, sel: 0, pos: 0.0 },
-            Category { name: "Games", icon: Icon::Games, items: games, sel: 0, pos: 0.0 },
-            Category { name: "Store", icon: Icon::Store, items: store, sel: 0, pos: 0.0 },
-        ];
-        Home { cats, cat: 2, cat_pos: 2.0, time: 0.0, fade_in: 0.0, panel: None, toast: None, fake_hour }
+        let mut cats: Vec<Category> = [("System", system), ("Music", music), ("Games", games), ("Store", store)]
+            .into_iter()
+            .map(|(name, items)| Category {
+                name,
+                items,
+                sel: 0,
+                widths: (
+                    text.measure(Weight::SemiBold, name, FOCUS_LABEL),
+                    text.measure(Weight::Regular, name, REST_LABEL),
+                ),
+                x: 0.0,
+                f: 0.0,
+            })
+            .collect();
+        let cat = 2;
+        let tint = cats[cat].items[0].art.tint.map(|v| v as f32);
+        let mut home = Home {
+            cats: Vec::new(),
+            cat,
+            cat_vis: 1.0,
+            time: 0.0,
+            fade_in: 0.0,
+            tint,
+            panel: None,
+            toast: None,
+            fake_hour,
+        };
+        // Start with everything at its resting place (no animation on entry).
+        for c in &mut cats {
+            for (i, (y, f)) in Self::item_targets(c).into_iter().enumerate() {
+                c.items[i].y = y;
+                c.items[i].f = f;
+            }
+        }
+        for (i, (x, f)) in Self::label_targets(&cats, cat).into_iter().enumerate() {
+            cats[i].x = x;
+            cats[i].f = f;
+        }
+        home.cats = cats;
+        home
+    }
+
+    /// Target (top, focus) for each item in a category.
+    fn item_targets(c: &Category) -> Vec<(f32, f32)> {
+        let n = c.items.len();
+        let mut out = vec![(0.0, 0.0); n];
+        let mut y = SEL_TOP;
+        for (i, it) in c.items.iter().enumerate().skip(c.sel) {
+            let f = if i == c.sel { 1.0 } else { 0.0 };
+            out[i] = (y, f);
+            let h = if f > 0.0 { it.art.shape.focused().1 } else { it.art.shape.resting().1 };
+            y += h + 12.0;
+        }
+        let mut bottom = ABOVE_BOTTOM;
+        for i in (0..c.sel).rev() {
+            let h = c.items[i].art.shape.resting().1;
+            out[i] = (bottom - h, 0.0);
+            bottom -= h + 10.0;
+        }
+        out
+    }
+
+    /// Target (x, focus) for each category label.
+    fn label_targets(cats: &[Category], focus: usize) -> Vec<(f32, f32)> {
+        let mut out = vec![(0.0, 0.0); cats.len()];
+        out[focus] = (LEFT, 1.0);
+        let mut x = LEFT + cats[focus].widths.0 + LABEL_GAP;
+        for (i, c) in cats.iter().enumerate().skip(focus + 1) {
+            out[i] = (x, 0.0);
+            x += c.widths.1 + LABEL_GAP;
+        }
+        let mut x = LEFT - LABEL_GAP;
+        for i in (0..focus).rev() {
+            x -= cats[i].widths.1;
+            out[i] = (x, 0.0);
+            x -= LABEL_GAP;
+        }
+        out
     }
 
     pub fn update(&mut self, dt: f32, actions: &[Action], audio: &Audio) {
         self.time += dt;
         self.fade_in = (self.fade_in + dt / 0.9).min(1.0);
-        let k = 1.0 - (-dt * 13.0).exp();
-        self.cat_pos += (self.cat as f32 - self.cat_pos) * k;
-        for c in &mut self.cats {
-            c.pos += (c.sel as f32 - c.pos) * k;
-        }
         if let Some((_, a)) = &mut self.panel {
             *a = (*a + dt / 0.18).min(1.0);
         }
@@ -199,6 +294,7 @@ impl Home {
                     match next.filter(|&n| n < self.cats.len()) {
                         Some(n) => {
                             self.cat = n;
+                            self.cat_vis = 0.0;
                             audio.note(SCALE[n + 2], 0.2, Tone::Pluck);
                         }
                         None => audio.note(SCALE[0] / 2.0, 0.25, Tone::Thud),
@@ -228,16 +324,33 @@ impl Home {
                 _ => {}
             }
         }
+
+        // Animate towards the targets.
+        let k = 1.0 - (-dt * 13.0).exp();
+        self.cat_vis = (self.cat_vis + dt / 0.25).min(1.0);
+        for (i, (x, f)) in Self::label_targets(&self.cats, self.cat).into_iter().enumerate() {
+            let c = &mut self.cats[i];
+            c.x = lerp(c.x, x, k);
+            c.f = lerp(c.f, f, k);
+        }
+        for c in &mut self.cats {
+            for (i, (y, f)) in Self::item_targets(c).into_iter().enumerate() {
+                c.items[i].y = lerp(c.items[i].y, y, k);
+                c.items[i].f = lerp(c.items[i].f, f, k);
+            }
+        }
+        let c = &self.cats[self.cat];
+        let target = c.items[c.sel].art.tint;
+        let kt = 1.0 - (-dt * 4.0).exp();
+        for j in 0..3 {
+            self.tint[j] = lerp(self.tint[j], target[j] as f32, kt);
+        }
     }
 
-    /// Screen y of item `i` in category `c` (shared by drawing and clicking).
-    fn item_y(c: &Category, i: usize) -> f32 {
-        let r = i as f32 - c.pos;
-        if r >= 0.0 {
-            ITEM_Y + r * 50.0 + r.min(1.0) * 10.0
-        } else {
-            BAR_Y - 72.0 + (r + 1.0) * 46.0
-        }
+    fn tile_size(it: &Item) -> (f32, f32) {
+        let (fw, fh) = it.art.shape.focused();
+        let (rw, rh) = it.art.shape.resting();
+        (lerp(rw, fw, it.f), lerp(rh, fh, it.f))
     }
 
     /// Turn a click into the action it means: pick a category or item, or
@@ -246,29 +359,31 @@ impl Home {
         if self.panel.is_some() {
             return Some(Action::Back);
         }
-        if (y - BAR_Y).abs() < 40.0 {
-            let i = ((x - FOCUS_X) / CAT_SPACING + self.cat_pos).round();
-            if i >= 0.0 && (i as usize) < self.cats.len() {
-                let i = i as usize;
-                return match i.cmp(&self.cat) {
-                    std::cmp::Ordering::Less => {
-                        self.cat = i + 1;
-                        Some(Action::Left)
-                    }
-                    std::cmp::Ordering::Greater => {
-                        self.cat = i - 1;
-                        Some(Action::Right)
-                    }
-                    std::cmp::Ordering::Equal => None,
-                };
-            }
-            return None;
+        if (BAR_Y - 30.0..BAR_Y + 10.0).contains(&y) {
+            let i = self.cats.iter().position(|c| {
+                let w = lerp(c.widths.1, c.widths.0, c.f);
+                x >= c.x - 8.0 && x <= c.x + w + 8.0
+            })?;
+            return match i.cmp(&self.cat) {
+                std::cmp::Ordering::Less => {
+                    self.cat = i + 1;
+                    Some(Action::Left)
+                }
+                std::cmp::Ordering::Greater => {
+                    self.cat = i - 1;
+                    Some(Action::Right)
+                }
+                std::cmp::Ordering::Equal => None,
+            };
         }
-        if x < FOCUS_X - 24.0 {
+        if x < LEFT - 8.0 {
             return None;
         }
         let c = &mut self.cats[self.cat];
-        let i = (0..c.items.len()).find(|&i| (Self::item_y(c, i) - y).abs() < 22.0)?;
+        let i = (0..c.items.len()).find(|&i| {
+            let (_, h) = Self::tile_size(&c.items[i]);
+            y >= c.items[i].y && y <= c.items[i].y + h
+        })?;
         if i == c.sel {
             Some(Action::Confirm)
         } else if i < c.sel {
@@ -288,7 +403,8 @@ impl Home {
     }
 
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text) {
-        background(pix, self.hour(), self.time);
+        let tint = self.tint.map(|v| v.round() as u8);
+        background(pix, self.hour(), self.time, Some(tint));
         self.draw_bar(pix, text);
         self.draw_items(pix, text);
         self.draw_status(pix, text);
@@ -308,52 +424,45 @@ impl Home {
     }
 
     fn draw_bar(&self, pix: &mut Pixmap, text: &mut Text) {
-        for (i, c) in self.cats.iter().enumerate() {
-            let d = i as f32 - self.cat_pos;
-            let x = FOCUS_X + d * CAT_SPACING;
-            let focus = (1.0 - d.abs()).clamp(0.0, 1.0);
-            let size = 34.0 + 16.0 * focus;
-            // fade out towards the screen edges
-            let a = (0.55 + 0.45 * focus) * (2.3 - d.abs()).clamp(0.0, 1.0);
-            if a <= 0.0 {
+        for c in &self.cats {
+            let size = lerp(REST_LABEL, FOCUS_LABEL, c.f);
+            // fade out as a label slides off the left edge
+            let edge = ((c.x + lerp(c.widths.1, c.widths.0, c.f) - 34.0) / 60.0).clamp(0.0, 1.0);
+            let a = lerp(0.5, 1.0, c.f) * edge;
+            if a <= 0.01 {
                 continue;
             }
-            if focus > 0.0 {
-                // soft glow behind the focused icon
-                if let Some(p) = gfx::circle(x, BAR_Y, 30.0) {
-                    gfx::fill_path(pix, &p, Rgba(255, 255, 255, (22.0 * focus) as u8));
-                }
+            let weight = if c.f > 0.5 { Weight::SemiBold } else { Weight::Regular };
+            if c.x > W as f32 || c.x + c.widths.0 < 0.0 {
+                continue;
             }
-            icon(pix, c.icon, x + 1.0, BAR_Y + 1.0, size, Rgba(0, 0, 0, 60).alpha(a));
-            icon(pix, c.icon, x, BAR_Y, size, Rgba::WHITE.alpha(a));
-            if focus > 0.05 {
-                text.draw_shadowed(pix, Weight::Medium, c.name, 14.0, x, BAR_Y + 44.0, Rgba::WHITE.alpha(focus), Align::Center);
-            }
+            text.draw_shadowed(pix, weight, c.name, size, c.x, BAR_Y, Rgba::WHITE.alpha(a), Align::Left);
         }
     }
 
     fn draw_items(&self, pix: &mut Pixmap, text: &mut Text) {
         let c = &self.cats[self.cat];
-        let vis = (1.0 - (self.cat as f32 - self.cat_pos).abs() * 1.6).clamp(0.0, 1.0);
+        let vis = self.cat_vis * self.cat_vis * (3.0 - 2.0 * self.cat_vis);
         if vis <= 0.0 {
             return;
         }
-        for (i, it) in c.items.iter().enumerate() {
-            let r = i as f32 - c.pos;
-            let y = Self::item_y(c, i);
-            if !(20.0..=470.0).contains(&y) {
+        for it in &c.items {
+            let (w, h) = Self::tile_size(it);
+            let y = it.y;
+            if y > H as f32 || y + h < 0.0 {
                 continue;
             }
-            let sel = (1.0 - r.abs()).clamp(0.0, 1.0);
-            let a = vis * (0.6 + 0.4 * sel) * if r < -0.5 { 0.75 } else { 1.0 };
-            let isz = 26.0 + 10.0 * sel;
-            icon(pix, it.icon, FOCUS_X, y, isz, Rgba::WHITE.alpha(a));
-            let tx = FOCUS_X + 34.0;
-            let size = 15.0 + 4.0 * sel;
-            let w = if sel > 0.5 { Weight::SemiBold } else { Weight::Regular };
-            text.draw_shadowed(pix, w, &it.title, size, tx, y + 2.0 - 6.0 * sel, Rgba::WHITE.alpha(a), Align::Left);
-            if sel > 0.05 {
-                text.draw_shadowed(pix, Weight::Regular, &it.sub, 12.0, tx, y + 14.0, Rgba(230, 236, 245, 255).alpha(a * sel * 0.85), Align::Left);
+            let above = y + h <= ABOVE_BOTTOM + 1.0;
+            let a = vis * lerp(if above { 0.55 } else { 0.75 }, 1.0, it.f);
+            art::draw_tile(pix, &it.art, LEFT, y, w, h, a, it.f);
+            let tx = LEFT + w + 16.0;
+            let mid = y + h * 0.5;
+            let size = lerp(14.0, 19.0, it.f);
+            let weight = if it.f > 0.5 { Weight::SemiBold } else { Weight::Regular };
+            text.draw_shadowed(pix, weight, &it.title, size, tx, mid + lerp(5.0, -3.0, it.f), Rgba::WHITE.alpha(a), Align::Left);
+            if it.f > 0.05 {
+                text.draw_shadowed(pix, Weight::Regular, &it.sub, 12.0, tx, mid + 15.0,
+                                   Rgba(230, 236, 245, 255).alpha(a * it.f * 0.85), Align::Left);
             }
         }
     }
@@ -361,7 +470,7 @@ impl Home {
     fn draw_status(&self, pix: &mut Pixmap, text: &mut Text) {
         let now = Local::now();
         let hour = self.hour();
-        let (h, m) = (hour as u32, ((hour.fract()) * 60.0) as u32);
+        let (h, m) = (hour as u32, (hour.fract() * 60.0) as u32);
         let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][now.weekday().num_days_from_monday() as usize];
         let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.month0() as usize];
         let s = format!("{wd} {} {mon}   {h:02}:{m:02}", now.day());
@@ -432,8 +541,15 @@ pub fn sky(hour: f32) -> ([u8; 3], [u8; 3]) {
     (mix(t0, t1), mix(b0, b1))
 }
 
-pub fn background(pix: &mut Pixmap, hour: f32, t: f32) {
-    let (top, bottom) = sky(hour);
+pub fn background(pix: &mut Pixmap, hour: f32, t: f32, tint: Option<[u8; 3]>) {
+    let (mut top, mut bottom) = sky(hour);
+    if let Some(tc) = tint {
+        // Lean the sky towards the focused art's colour.
+        for j in 0..3 {
+            top[j] = lerp(top[j] as f32, tc[j] as f32, 0.30).round() as u8;
+            bottom[j] = lerp(bottom[j] as f32, tc[j] as f32 * 0.6, 0.22).round() as u8;
+        }
+    }
     let c = |v: [u8; 3]| tiny_skia::Color::from_rgba8(v[0], v[1], v[2], 255);
     if let Some(shader) = LinearGradient::new(
         Point::from_xy(0.0, 0.0),

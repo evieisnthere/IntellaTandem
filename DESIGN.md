@@ -216,6 +216,15 @@ The app should feel like owning the console, not running an emulator.
 - **Controller LCD.** Shown as a screen-corner overlay, in a separate window (for a second monitor), or off. Later, a real small USB screen could be supported.
 - **Clock and firmware.** The console uses the real date. The firmware version (2003 launch, 2004, 2006 Horizon) is chosen in settings, and each one unlocks its own features.
 
+### Horizon home screen
+
+- **Layout:** a horizontal bar of category names (System, Music, Games, Store), text only: the focused one large and bright, the others small and dim. Under the focused category, a vertical list of art tiles; items scrolled past move above the bar.
+- **Tiles:** rounded corners, shaped by content: games as portrait box art (DVD case proportions), albums as square covers, store/system items as wide banners. The focused tile is large with a fine white outline; title and subtitle sit to its right.
+- **Art sources:** games ship their own box art and background on the disc or in the store package; audio CDs are identified by their track layout and looked up online (only with network hardware, over the simulated connection); everything else has a designed hi-fi illustration (empty disc case, silver CD, the console's front panel, faders, modem lights).
+- **Background:** the time-of-day gradient with a slow light ribbon, tinted towards the focused tile's dominant colour.
+- **Sound:** synth notes in D major on navigation (higher, softer ticks within a list; a low thud at the ends or when something is unavailable).
+- **Input:** keyboard, mouse (wheel scrolls, click selects then opens, right click goes back; the cursor hides when idle) and any gamepad, including a PS5 DualSense over Bluetooth (Cross = I, Circle = II).
+
 ### Real console later
 
 The design is kept buildable: a real Tandem would be a small x86 board running

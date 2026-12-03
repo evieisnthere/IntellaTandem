@@ -10,6 +10,7 @@
 //!
 //! Environment: TANDEM_HOUR=17.5 pins the home screen's clock (for testing).
 
+mod art;
 mod audio;
 mod config;
 mod gfx;
@@ -207,9 +208,7 @@ fn capture(dir: &str) {
         (10.6, Some(Confirm), None),
         (11.3, None, Some("07_system_information")),
         (11.5, Some(Back), None),
-        (12.0, Some(Click(300, 150)), None),
-        (12.2, Some(Click(400, 150)), None),
-        (12.4, Some(Click(500, 150)), None),
+        (12.0, Some(Click(420, 126)), None),
         (13.2, None, Some("08_home_store_clicked")),
         (13.3, Some(Confirm), None),
         (13.8, None, Some("09_store_unavailable")),

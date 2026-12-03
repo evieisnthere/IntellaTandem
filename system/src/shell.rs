@@ -114,7 +114,7 @@ impl Shell {
                 // The boot sequence cannot be skipped: input is ignored.
                 *t += dt;
                 if *t >= BOOT_END {
-                    self.scene = Scene::Home(Box::new(Home::new(&self.console, self.fake_hour)));
+                    self.scene = Scene::Home(Box::new(Home::new(&self.console, self.fake_hour, &mut self.text)));
                     // a quiet landing note as the home screen appears
                     self.audio.note(SCALE[5], 0.06, Tone::Tick);
                 }
