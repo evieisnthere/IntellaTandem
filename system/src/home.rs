@@ -3,11 +3,13 @@
 //! over a background that follows the time of day and takes a tint from the
 //! focused tile's art.
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::Timelike;
 use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect, SpreadMode, Transform};
 
 use crate::art::{self, Art, Placeholder};
-use crate::audio::{Audio, Tone, SCALE};
+use crate::pages::{Ctx, PageKind, Pages};
+use crate::profiles::Profile;
+use crate::audio::{Tone, SCALE};
 use crate::config::{BayB, Console};
 use crate::gfx::{self, darken, fill_rounded, Align, Rgba, Text, Weight, H, W};
 use crate::input::Action;
@@ -34,6 +36,7 @@ pub struct Panel {
 #[derive(Clone)]
 enum Act {
     Panel(Panel),
+    Open(PageKind),
     /// Not possible on this hardware or with nothing inserted; the reason is shown.
     Unavailable(String),
 }
@@ -70,6 +73,11 @@ pub struct Home {
     panel: Option<(Panel, f32)>,
     toast: Option<(String, f32)>,
     fake_hour: Option<f32>,
+    pages: Pages,
+    /// The signed-in profile's avatar, for the status bar.
+    avatar: Option<Art>,
+    /// 0 = home menu showing, 1 = a page covers it.
+    page_vis: f32,
 }
 
 fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -80,106 +88,100 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+fn build(console: &Console, profile: Option<&Profile>) -> Vec<(&'static str, Vec<Item>)> {
+    let item = |title: &str, sub: String, art: Art, act: Act| Item {
+        title: title.into(),
+        sub,
+        art,
+        act,
+        y: 0.0,
+        f: 0.0,
+    };
+    let ph = art::placeholder;
+    let storage = console.storage_mb();
+    let need_storage = "Requires an HDD or Network module in Bay B".to_string();
+    let online = console.has_network();
+
+    let games = vec![
+        item("Bay A", "No disc inserted".into(), ph(Placeholder::NoDisc),
+             Act::Unavailable("Insert a game disc into Bay A".into())),
+        item("Installed Games",
+             if storage.is_some() { "No games installed".into() } else { need_storage.clone() },
+             ph(Placeholder::InstalledGames),
+             Act::Unavailable(if storage.is_some() { "No games installed".into() } else { need_storage.clone() })),
+        item("Saved Data",
+             if console.bay_b == BayB::Hdd { "HDD module".into() } else { "Internal flash · 16 MB".into() },
+             ph(Placeholder::SavedData), Act::Open(PageKind::SavedData)),
+    ];
+
+    let music = vec![
+        item("CD Player", "No disc in Bay A".into(), ph(Placeholder::EmptyCd),
+             Act::Unavailable("Insert an audio CD into Bay A".into())),
+        item("Music Library",
+             if console.bay_b == BayB::Hdd { "No music copied yet".into() } else { "Requires an HDD module in Bay B".into() },
+             ph(Placeholder::MusicLibrary),
+             Act::Unavailable("Copy CDs to the hard drive to build a library".into())),
+    ];
+
+    let store = vec![
+        item("Intella Store",
+             if online { "Browse games and add-ons".into() } else { "Requires the Network module or a Tandem Slim".into() },
+             ph(Placeholder::Store),
+             Act::Unavailable(if online { "The store is not open yet".into() } else { "No network hardware: fit the Network module in Bay B".into() })),
+        item("Downloads", "No downloads".into(), ph(Placeholder::Downloads),
+             Act::Unavailable("Nothing is downloading".into())),
+        item("Network Status", if online { "Not connected".into() } else { "No network hardware".into() },
+             ph(Placeholder::Network { online }),
+             Act::Panel(Panel {
+                 title: "Network Status".into(),
+                 rows: rows(&[
+                     ("Hardware", if online { if console.bay_b == BayB::Network { "Network module" } else { "Built-in Ethernet" } } else { "None" }),
+                     ("Connection", "Not connected"),
+                 ]),
+                 note: if online { None } else { Some("Fit the Network module in Bay B, or use a Tandem Slim.".into()) },
+             })),
+    ];
+
+    let now = console.now();
+    let system = vec![
+        item("Profiles",
+             profile.map(|p| format!("Signed in as {}", p.name)).unwrap_or_else(|| "Not signed in".into()),
+             profile.map(|p| art::avatar(p.avatar, p.colour_rgb())).unwrap_or_else(|| art::avatar(0, [200, 206, 214])),
+             Act::Open(PageKind::Profiles)),
+        item("System Settings", "Language, screensaver, setup".into(), ph(Placeholder::Settings), Act::Open(PageKind::General)),
+        item("Display Settings", console.signal.name().into(), ph(Placeholder::Display), Act::Open(PageKind::Display)),
+        item("Sound Settings", format!("Volume {}", console.volume), ph(Placeholder::Sound), Act::Open(PageKind::Sound)),
+        item("Date and Time", format!("{}  {}", console.date_string(now), console.time_string(now)), ph(Placeholder::Clock),
+             Act::Open(PageKind::DateTime)),
+        item("Controller Settings", "Buttons, vibration, LCD".into(), ph(Placeholder::Pad), Act::Open(PageKind::Controller)),
+        item("Network Settings", if online { "Connection and store".into() } else { "No network hardware".into() },
+             ph(Placeholder::Network { online }), Act::Open(PageKind::Network)),
+        item("Hardware", format!("{} · Bay B: {}", console.model.name(), console.bay_b.name()),
+             ph(Placeholder::BayB { fitted: console.bay_b != BayB::Empty }), Act::Open(PageKind::Hardware)),
+        item("System Information", format!("{} · Firmware {}", console.model.number(), console.firmware.version()),
+             ph(Placeholder::SystemInfo), Act::Panel(Panel {
+                 title: "System Information".into(),
+                 rows: vec![
+                     ("Model".into(), format!("Intella {} ({})", console.model.name(), console.model.number())),
+                     ("Firmware".into(), console.firmware.version().into()),
+                     ("Processor".into(), "Intella C7, 1.0 GHz".into()),
+                     ("Graphics".into(), "Intella Lumen, 250 MHz".into()),
+                     ("Memory".into(), "64 MB unified DDR".into()),
+                     ("Bay A".into(), "6x DVD-ROM".into()),
+                     ("Bay B".into(), console.bay_b.name().into()),
+                     ("Storage".into(), storage.map(|m| format!("{} GB", m / 1000)).unwrap_or("Internal flash, 16 MB".into())),
+                 ],
+                 note: None,
+             })),
+        item("Creator Mode", "Insert a Creator Mode disc".into(), ph(Placeholder::Creator),
+             Act::Unavailable("Creator Mode starts from its own disc in Bay A".into())),
+    ];
+    vec![("System", system), ("Music", music), ("Games", games), ("Store", store)]
+}
+
 impl Home {
-    pub fn new(console: &Console, fake_hour: Option<f32>, text: &mut Text) -> Home {
-        let item = |title: &str, sub: String, ph: Placeholder, act: Act| Item {
-            title: title.into(),
-            sub,
-            art: art::placeholder(ph),
-            act,
-            y: 0.0,
-            f: 0.0,
-        };
-        let storage = console.storage_mb();
-        let need_storage = "Requires an HDD or Network module in Bay B".to_string();
-        let online = console.has_network();
-
-        let games = vec![
-            item("Bay A", "No disc inserted".into(), Placeholder::NoDisc,
-                 Act::Unavailable("Insert a game disc into Bay A".into())),
-            item("Installed Games",
-                 if storage.is_some() { "No games installed".into() } else { need_storage.clone() },
-                 Placeholder::InstalledGames,
-                 Act::Unavailable(if storage.is_some() { "No games installed".into() } else { need_storage.clone() })),
-            item("Saved Data", "Internal flash · 16 MB".into(), Placeholder::SavedData, Act::Panel(Panel {
-                title: "Saved Data".into(),
-                rows: rows(&[("Internal flash", "16 MB, 0 saves"), ("Intella Key", "Not inserted")]),
-                note: Some("Insert an Intella Key into the front panel to copy saves.".into()),
-            })),
-        ];
-
-        let music = vec![
-            item("CD Player", "No disc in Bay A".into(), Placeholder::EmptyCd,
-                 Act::Unavailable("Insert an audio CD into Bay A".into())),
-            item("Music Library",
-                 if console.bay_b == BayB::Hdd { "No music copied yet".into() } else { "Requires an HDD module in Bay B".into() },
-                 Placeholder::MusicLibrary,
-                 Act::Unavailable("Copy CDs to the hard drive to build a library".into())),
-        ];
-
-        let store = vec![
-            item("Intella Store",
-                 if online { "Browse games and add-ons".into() } else { "Requires the Network module or a Tandem Slim".into() },
-                 Placeholder::Store,
-                 Act::Unavailable(if online { "The store is not open yet".into() } else { "No network hardware: fit the Network module in Bay B".into() })),
-            item("Downloads", "No downloads".into(), Placeholder::Downloads,
-                 Act::Unavailable("Nothing is downloading".into())),
-            item("Network Status", if online { "Not connected".into() } else { "No network hardware".into() },
-                 Placeholder::Network { online },
-                 Act::Panel(Panel {
-                     title: "Network Status".into(),
-                     rows: rows(&[
-                         ("Hardware", if online { if console.bay_b == BayB::Network { "Network module" } else { "Built-in Ethernet" } } else { "None" }),
-                         ("Connection", "Not connected"),
-                     ]),
-                     note: if online { None } else { Some("Fit the Network module in Bay B, or use a Tandem Slim.".into()) },
-                 })),
-        ];
-
-        let system = vec![
-            item("System Settings", "Display, audio, date and time".into(), Placeholder::Settings, Act::Panel(Panel {
-                title: "System Settings".into(),
-                rows: vec![
-                    ("Video output".into(), console.signal.name().into()),
-                    ("TV aspect".into(), "4:3".into()),
-                    ("Audio output".into(), "Stereo".into()),
-                    ("Date and time".into(), "Set from the network clock".into()),
-                ],
-                note: Some("Settings are read-only in this firmware preview.".into()),
-            })),
-            item("Bay B", console.bay_b.name().into(), Placeholder::BayB { fitted: console.bay_b != BayB::Empty },
-                 Act::Panel(Panel {
-                     title: "Bay B".into(),
-                     rows: vec![
-                         ("Module".into(), console.bay_b.name().into()),
-                         ("Storage".into(), storage.map(|m| format!("{} GB", m / 1000)).unwrap_or("None".into())),
-                         ("Rear ports".into(), match console.bay_b {
-                             BayB::Network => "Ethernet, phone line".into(),
-                             BayB::MediaTv => "Aerial in".into(),
-                             _ => "None".into(),
-                         }),
-                     ],
-                     note: None,
-                 })),
-            item("System Information", format!("{} · Firmware {}", console.model.number(), console.firmware.version()),
-                 Placeholder::SystemInfo, Act::Panel(Panel {
-                     title: "System Information".into(),
-                     rows: vec![
-                         ("Model".into(), format!("Intella {} ({})", console.model.name(), console.model.number())),
-                         ("Firmware".into(), console.firmware.version().into()),
-                         ("Processor".into(), "Intella C7, 1.0 GHz".into()),
-                         ("Graphics".into(), "Intella Lumen, 250 MHz".into()),
-                         ("Memory".into(), "64 MB unified DDR".into()),
-                         ("Bay A".into(), "6x DVD-ROM".into()),
-                         ("Bay B".into(), console.bay_b.name().into()),
-                     ],
-                     note: None,
-                 })),
-            item("Creator Mode", "Insert a Creator Mode disc".into(), Placeholder::Creator,
-                 Act::Unavailable("Creator Mode starts from its own disc in Bay A".into())),
-        ];
-
-        let mut cats: Vec<Category> = [("System", system), ("Music", music), ("Games", games), ("Store", store)]
+    pub fn new(console: &Console, profile: Option<&Profile>, fake_hour: Option<f32>, text: &mut Text) -> Home {
+        let mut cats: Vec<Category> = build(console, profile)
             .into_iter()
             .map(|(name, items)| Category {
                 name,
@@ -207,6 +209,9 @@ impl Home {
             panel: None,
             toast: None,
             fake_hour,
+            pages: Pages::default(),
+            avatar: profile.map(|p| art::avatar(p.avatar, p.colour_rgb())),
+            page_vis: 0.0,
         };
         // Start with everything at its resting place (no animation on entry).
         for c in &mut cats {
@@ -221,6 +226,29 @@ impl Home {
         }
         home.cats = cats;
         home
+    }
+
+    /// Rebuild items after settings or the profile changed, keeping the
+    /// selection and animation state.
+    pub fn refresh(&mut self, console: &Console, profile: Option<&Profile>) {
+        self.avatar = profile.map(|p| art::avatar(p.avatar, p.colour_rgb()));
+        for (c, (_, items)) in self.cats.iter_mut().zip(build(console, profile)) {
+            let old = std::mem::replace(&mut c.items, items);
+            for (n, o) in c.items.iter_mut().zip(old) {
+                n.y = o.y;
+                n.f = o.f;
+            }
+            c.sel = c.sel.min(c.items.len() - 1);
+        }
+    }
+
+    pub fn text_entry(&self) -> bool {
+        self.pages.text_entry()
+    }
+
+    /// True when only the main menu is showing (no page, panel or dialog).
+    pub fn at_top(&self) -> bool {
+        !self.pages.is_open() && self.panel.is_none()
     }
 
     /// Target (top, focus) for each item in a category.
@@ -261,8 +289,12 @@ impl Home {
         out
     }
 
-    pub fn update(&mut self, dt: f32, actions: &[Action], audio: &Audio) {
+    pub fn update(&mut self, dt: f32, actions: &[Action], ctx: &mut Ctx) {
+        let audio = ctx.audio;
         self.time += dt;
+        self.pages.tick(dt);
+        let target = if self.pages.is_open() { 1.0 } else { 0.0 };
+        self.page_vis += (target - self.page_vis) * (1.0 - (-dt * 12.0).exp());
         self.fade_in = (self.fade_in + dt / 0.9).min(1.0);
         if let Some((_, a)) = &mut self.panel {
             *a = (*a + dt / 0.18).min(1.0);
@@ -275,6 +307,10 @@ impl Home {
         }
 
         for &a in actions {
+            if self.pages.is_open() {
+                self.pages.handle(a, ctx);
+                continue;
+            }
             let a = match a {
                 Action::Click(x, y) => match self.hit(x as f32, y as f32) {
                     Some(a) => a,
@@ -314,6 +350,12 @@ impl Home {
                     }
                 }
                 Action::Confirm => match &cat.items[cat.sel].act {
+                    Act::Open(kind) => {
+                        let kind = kind.clone();
+                        audio.note(SCALE[3], 0.16, Tone::Pluck);
+                        audio.note_after(SCALE[5], 0.16, Tone::Pluck, 0.06);
+                        self.pages.open(kind, ctx);
+                    }
                     Act::Panel(p) => {
                         self.panel = Some((p.clone(), 0.0));
                         audio.note(SCALE[3], 0.16, Tone::Pluck);
@@ -401,20 +443,26 @@ impl Home {
         }
     }
 
-    fn hour(&self) -> f32 {
+    fn hour(&self, console: &Console) -> f32 {
         self.fake_hour.unwrap_or_else(|| {
-            let now = Local::now();
+            let now = console.now();
             now.hour() as f32 + now.minute() as f32 / 60.0
         })
     }
 
-    pub fn draw(&self, pix: &mut Pixmap, text: &mut Text) {
+    pub fn draw(&self, pix: &mut Pixmap, text: &mut Text, console: &Console, profile: Option<&Profile>) {
         let tint = self.tint.map(|v| v.round() as u8);
-        background(pix, self.hour(), self.time, Some((tint, self.tint_amount)));
-        self.draw_bar(pix, text);
-        self.draw_items(pix, text);
-        self.draw_status(pix, text);
-        hints(pix, text, &[("I", "Select"), ("II", "Back")]);
+        background(pix, self.hour(console), self.time, Some((tint, self.tint_amount)));
+        let menu = 1.0 - self.page_vis;
+        if menu > 0.02 {
+            self.draw_bar(pix, text, menu);
+            self.draw_items(pix, text, menu);
+            hints(pix, text, &[("I", "Select"), ("II", "Back")], menu);
+        }
+        self.draw_status(pix, text, console, profile);
+        if self.page_vis > 0.02 {
+            self.pages.draw(pix, text);
+        }
         if let Some((p, a)) = &self.panel {
             draw_panel(pix, text, p, *a);
         }
@@ -429,12 +477,12 @@ impl Home {
         }
     }
 
-    fn draw_bar(&self, pix: &mut Pixmap, text: &mut Text) {
+    fn draw_bar(&self, pix: &mut Pixmap, text: &mut Text, alpha: f32) {
         for c in &self.cats {
             let size = lerp(REST_LABEL, FOCUS_LABEL, c.f);
             // fade out as a label slides off the left edge
             let edge = ((c.x + lerp(c.widths.1, c.widths.0, c.f) - 34.0) / 60.0).clamp(0.0, 1.0);
-            let a = lerp(0.5, 1.0, c.f) * edge;
+            let a = lerp(0.5, 1.0, c.f) * edge * alpha;
             if a <= 0.01 {
                 continue;
             }
@@ -446,9 +494,9 @@ impl Home {
         }
     }
 
-    fn draw_items(&self, pix: &mut Pixmap, text: &mut Text) {
+    fn draw_items(&self, pix: &mut Pixmap, text: &mut Text, alpha: f32) {
         let c = &self.cats[self.cat];
-        let vis = self.cat_vis * self.cat_vis * (3.0 - 2.0 * self.cat_vis);
+        let vis = self.cat_vis * self.cat_vis * (3.0 - 2.0 * self.cat_vis) * alpha;
         if vis <= 0.0 {
             return;
         }
@@ -473,30 +521,26 @@ impl Home {
         }
     }
 
-    fn draw_status(&self, pix: &mut Pixmap, text: &mut Text) {
-        let now = Local::now();
-        let hour = self.hour();
-        let (h, m) = (hour as u32, (hour.fract() * 60.0) as u32);
-        let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][now.weekday().num_days_from_monday() as usize];
-        let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.month0() as usize];
-        let s = format!("{wd} {} {mon}   {h:02}:{m:02}", now.day());
-        text.draw_shadowed(pix, Weight::Regular, &s, 14.0, 604.0, 44.0, Rgba::WHITE.alpha(0.92), Align::Right);
+    fn draw_status(&self, pix: &mut Pixmap, text: &mut Text, console: &Console, profile: Option<&Profile>) {
+        let mut now = console.now();
+        if let Some(h) = self.fake_hour {
+            now = now.with_hour(h as u32).and_then(|t| t.with_minute((h.fract() * 60.0) as u32)).unwrap_or(now);
+        }
+        let s = format!("{}   {}", console.date_string(now), console.time_string(now));
+        let w = text.draw_shadowed(pix, Weight::Regular, &s, 14.0, 604.0, 44.0, Rgba::WHITE.alpha(0.92), Align::Right);
+        if let (Some(p), Some(a)) = (profile, &self.avatar) {
+            let x = 604.0 - w - 24.0;
+            let nw = text.draw_shadowed(pix, Weight::Medium, &p.name, 14.0, x, 44.0, Rgba::WHITE.alpha(0.92), Align::Right);
+            art::draw_tile(pix, a, x - nw - 30.0, 25.0, 26.0, 26.0, 1.0, 0.0);
+        }
     }
 }
 
 /// Button hints in the bottom right: Tandem-style square keycaps.
-pub fn hints(pix: &mut Pixmap, text: &mut Text, items: &[(&str, &str)]) {
-    let mut x = 604.0;
-    for (key, label) in items.iter().rev() {
-        let lw = text.measure(Weight::Regular, label, 12.0);
-        x -= lw;
-        text.draw_shadowed(pix, Weight::Regular, label, 12.0, x, 452.0, Rgba::WHITE.alpha(0.85), Align::Left);
-        x -= 24.0;
-        fill_rounded(pix, x, 437.0, 19.0, 19.0, 3.5, Rgba(235, 238, 242, 230));
-        text.draw(pix, Weight::SemiBold, key, 10.5, x + 9.5, 450.5, Rgba(20, 22, 26, 255), Align::Center);
-        x -= 18.0;
-    }
+pub fn hints(pix: &mut Pixmap, text: &mut Text, items: &[(&str, &str)], a: f32) {
+    crate::ui::hints_at(pix, text, items, a);
 }
+
 
 pub fn draw_panel(pix: &mut Pixmap, text: &mut Text, p: &Panel, a: f32) {
     let a = a * a * (3.0 - 2.0 * a);

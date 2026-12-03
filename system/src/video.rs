@@ -9,7 +9,7 @@ use std::sync::Arc;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::config::Signal;
+use crate::config::{Crt, Picture, Signal};
 use crate::gfx::{H, W};
 
 const SHADER: &str = r#"
@@ -17,7 +17,8 @@ struct U {
     rect: vec4<f32>,   // picture rectangle on screen: x, y, w, h (pixels)
     mode: f32,         // 0 digital, 1 component, 2 s-video, 3 composite
     time: f32,
-    _pad: vec2<f32>,
+    crt: f32,          // TV effect strength: 0 off, 1 standard
+    _pad: f32,
 };
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -44,7 +45,7 @@ fn fs(v: VO) -> @location(0) vec4<f32> {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     var c = src(uv);
-    if (u.mode < 0.5) {
+    if (u.mode < 0.5 && u.crt < 0.01) {
         return vec4(c, 1.0);
     }
     let texel = vec2(1.0 / 640.0, 1.0 / 480.0);
@@ -67,11 +68,12 @@ fn fs(v: VO) -> @location(0) vec4<f32> {
     let line = fract(uv.y * 480.0) - 0.5;
     let beam = exp(-line * line * 9.0);
     let bright = max(max(c.r, c.g), c.b);
-    c *= mix(0.68 + 0.32 * beam, 1.0, bright * 0.45);
+    let depth = clamp(0.32 * u.crt, 0.0, 0.6);
+    c *= mix(1.0 - depth + depth * beam, 1.0, bright * 0.45);
     // Gentle tube vignette.
     let d = uv - vec2(0.5);
-    c *= 1.0 - dot(d, d) * 0.32;
-    return vec4(c * 1.06, 1.0);
+    c *= 1.0 - dot(d, d) * 0.32 * u.crt;
+    return vec4(c * (1.0 + 0.06 * min(u.crt, 1.0)), 1.0);
 }
 "#;
 
@@ -81,7 +83,8 @@ struct Uniforms {
     rect: [f32; 4],
     mode: f32,
     time: f32,
-    _pad: [f32; 2],
+    crt: f32,
+    _pad: f32,
 }
 
 pub struct Video {
@@ -241,7 +244,7 @@ impl Video {
     }
 
     /// Upload the framebuffer (RGBA8, 640x480) and present it.
-    pub fn present(&mut self, rgba: &[u8], signal: Signal, time: f32) {
+    pub fn present(&mut self, rgba: &[u8], signal: Signal, crt: Crt, picture: Picture, time: f32) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -261,7 +264,10 @@ impl Video {
         // Largest 4:3 rectangle that fits, centred.
         let (sw, sh) = (self.config.width as f32, self.config.height as f32);
         let scale = (sw / W as f32).min(sh / H as f32);
-        let (pw, ph) = (W as f32 * scale, H as f32 * scale);
+        let (pw, ph) = match picture {
+            Picture::Standard => (W as f32 * scale, H as f32 * scale),
+            Picture::Stretch => (sw, sh),
+        };
         let mode = match signal {
             Signal::Digital => 0.0,
             Signal::Component => 1.0,
@@ -272,7 +278,13 @@ impl Video {
             rect: [((sw - pw) / 2.0).floor(), ((sh - ph) / 2.0).floor(), pw, ph],
             mode,
             time,
-            _pad: [0.0; 2],
+            crt: match crt {
+                Crt::Off => 0.0,
+                Crt::Low => 0.5,
+                Crt::Standard => 1.0,
+                Crt::Strong => 1.7,
+            },
+            _pad: 0.0,
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
 

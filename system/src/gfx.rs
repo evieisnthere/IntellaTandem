@@ -48,7 +48,11 @@ pub fn stroke_path(pix: &mut Pixmap, path: &Path, c: Rgba, width: f32) {
 }
 
 pub fn fill_rect(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
-    if let Some(r) = Rect::from_xywh(x, y, w, h) {
+    // Snap to whole pixels: tiny-skia's anti-aliased path for thin
+    // rectangles at fractional positions can assert.
+    let (x0, y0) = (x.round(), y.round());
+    let (w, h) = ((x + w).round() - x0, (y + h).round() - y0);
+    if let Some(r) = Rect::from_xywh(x0, y0, w.max(1.0), h.max(1.0)) {
         pix.fill_rect(r, &paint(c), Transform::identity(), None);
     }
 }

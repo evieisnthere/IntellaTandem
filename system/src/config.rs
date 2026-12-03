@@ -1,9 +1,12 @@
 //! The simulated console's hardware configuration, stored on the host.
 //!
 //! This describes the physical console being simulated (model, Bay B module,
-//! firmware, AV cable). It lives in the host's config directory as
-//! `intella-tandem/console.toml` and is changed from the host settings, not
-//! from inside the console.
+//! firmware, AV cable) and the system settings stored in its flash (display,
+//! sound, controller, network, date and time). It lives in the host's config
+//! directory as `intella-tandem/console.toml`.
+//!
+//! `TANDEM_HOME=DIR` keeps everything (config, profiles, saves) under DIR
+//! instead, for testing.
 
 use std::path::PathBuf;
 
@@ -43,14 +46,84 @@ pub enum Signal {
     Digital,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    EnglishUk,
+    EnglishUs,
+}
+
+/// How strongly the picture shows the TV: scanlines, vignette, cable artefacts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Crt {
+    Off,
+    Low,
+    Standard,
+    Strong,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Picture {
+    /// 4:3 with black bars, like the TVs of the time.
+    Standard,
+    /// Stretched to fill a widescreen display.
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioOut {
+    Stereo,
+    ProLogic2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LcdMode {
+    Overlay,
+    Window,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetProfile {
+    Dialup56k,
+    Isdn,
+    Dsl,
+    Cable,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Console {
+    // Hardware being simulated.
     pub model: Model,
     pub bay_b: BayB,
     pub firmware: Firmware,
     pub signal: Signal,
+    // System settings.
     pub first_boot_done: bool,
+    pub language: Language,
+    pub clock_24h: bool,
+    /// Minutes added to the host computer's clock.
+    pub clock_offset_min: i32,
+    pub crt: Crt,
+    pub picture: Picture,
+    /// 0..=10
+    pub volume: u8,
+    /// 0..=10
+    pub ui_sounds: u8,
+    pub audio_out: AudioOut,
+    pub lcd: LcdMode,
+    pub rumble: bool,
+    /// Stick dead zone, percent.
+    pub dead_zone: u8,
+    /// Swap I and II (confirm on the right-hand button, as in Japan).
+    pub swap_buttons: bool,
+    pub net_profile: NetProfile,
+    /// GitHub repositories the store reads games from (owner/name).
+    pub store_repos: Vec<String>,
+    /// Minutes of inactivity before the screensaver; 0 = never.
+    pub screensaver_min: u8,
+    /// Profile signed in automatically at power on.
+    pub last_profile: Option<String>,
 }
 
 impl Default for Console {
@@ -61,8 +134,35 @@ impl Default for Console {
             firmware: Firmware::Horizon2006,
             signal: Signal::Component,
             first_boot_done: false,
+            language: Language::EnglishUk,
+            clock_24h: true,
+            clock_offset_min: 0,
+            crt: Crt::Standard,
+            picture: Picture::Standard,
+            volume: 8,
+            ui_sounds: 7,
+            audio_out: AudioOut::Stereo,
+            lcd: LcdMode::Overlay,
+            rumble: true,
+            dead_zone: 20,
+            swap_buttons: false,
+            net_profile: NetProfile::Dsl,
+            store_repos: vec!["evieisnthere/IntellaTandem".into()],
+            screensaver_min: 10,
+            last_profile: None,
         }
     }
+}
+
+/// Root folder for the console's files on the host (config and data).
+pub fn home_override() -> Option<PathBuf> {
+    std::env::var_os("TANDEM_HOME").map(PathBuf::from)
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    home_override()
+        .map(|h| h.join("data"))
+        .or_else(|| dirs::data_dir().map(|d| d.join("intella-tandem")))
 }
 
 impl Model {
@@ -115,6 +215,33 @@ impl Signal {
 }
 
 impl Console {
+    /// Host time shifted by the console's clock offset.
+    pub fn now(&self) -> chrono::DateTime<chrono::Local> {
+        chrono::Local::now() + chrono::Duration::minutes(self.clock_offset_min as i64)
+    }
+
+    /// The time as the console shows it, e.g. "21:04" or "9:04 PM".
+    pub fn time_string(&self, t: chrono::DateTime<chrono::Local>) -> String {
+        use chrono::Timelike;
+        if self.clock_24h {
+            format!("{:02}:{:02}", t.hour(), t.minute())
+        } else {
+            let (pm, h) = t.hour12();
+            format!("{h}:{:02} {}", t.minute(), if pm { "PM" } else { "AM" })
+        }
+    }
+
+    /// The date as the console shows it: "Thu 3 Dec" (UK) or "Thu Dec 3" (US).
+    pub fn date_string(&self, t: chrono::DateTime<chrono::Local>) -> String {
+        use chrono::Datelike;
+        let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][t.weekday().num_days_from_monday() as usize];
+        let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.month0() as usize];
+        match self.language {
+            Language::EnglishUk => format!("{wd} {} {mon}", t.day()),
+            Language::EnglishUs => format!("{wd} {mon} {}", t.day()),
+        }
+    }
+
     /// Online access: the Slim's built-in Ethernet, or the Network module.
     pub fn has_network(&self) -> bool {
         self.model == Model::TandemSlim || self.bay_b == BayB::Network
@@ -130,7 +257,9 @@ impl Console {
     }
 
     pub fn path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("intella-tandem").join("console.toml"))
+        home_override()
+            .map(|h| h.join("console.toml"))
+            .or_else(|| dirs::config_dir().map(|d| d.join("intella-tandem").join("console.toml")))
     }
 
     pub fn load() -> Console {

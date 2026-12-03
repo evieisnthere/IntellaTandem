@@ -51,6 +51,8 @@ enum Cmd {
     Play { sound: Sound, gain: f32 },
     Note { freq: f32, gain: f32, tone: Tone, delay: f32 },
     StopAll,
+    /// Master volume and UI sound level, 0..1 each.
+    Volume { master: f32, ui: f32 },
 }
 
 #[derive(Clone)]
@@ -130,6 +132,12 @@ impl Audio {
         self.send(Cmd::Note { freq, gain, tone, delay });
     }
 
+    /// Set from the console's sound settings (0..=10 each).
+    pub fn set_volume(&self, master: u8, ui: u8) {
+        let curve = |v: u8| (v.min(10) as f32 / 10.0).powf(1.6);
+        self.send(Cmd::Volume { master: curve(master), ui: curve(ui) });
+    }
+
     pub fn stop_all(&self) {
         self.send(Cmd::StopAll);
     }
@@ -201,6 +209,8 @@ struct Mixer {
     voices: Vec<Voice>,
     delay: Vec<[f32; 2]>,
     delay_pos: usize,
+    master: f32,
+    ui: f32,
 }
 
 impl Mixer {
@@ -211,6 +221,8 @@ impl Mixer {
             voices: Vec::new(),
             delay: vec![[0.0; 2]; (rate * 0.27) as usize],
             delay_pos: 0,
+            master: 1.0,
+            ui: 1.0,
         }
     }
 
@@ -233,6 +245,10 @@ impl Mixer {
                     lp: [0.0; 2],
                 })),
                 Cmd::StopAll => self.voices.clear(),
+                Cmd::Volume { master, ui } => {
+                    self.master = master;
+                    self.ui = ui;
+                }
             }
         }
         let rate = self.rate;
@@ -267,10 +283,10 @@ impl Mixer {
             let d = self.delay[self.delay_pos];
             self.delay[self.delay_pos] = [sr * 0.6 + d[1] * 0.38, sl * 0.6 + d[0] * 0.38];
             self.delay_pos = (self.delay_pos + 1) % self.delay.len();
-            l += sl + d[0] * 0.32;
-            r += sr + d[1] * 0.32;
+            l += (sl + d[0] * 0.32) * self.ui;
+            r += (sr + d[1] * 0.32) * self.ui;
 
-            let (l, r) = (soft_clip(l), soft_clip(r));
+            let (l, r) = (soft_clip(l * self.master), soft_clip(r * self.master));
             for (c, slot) in frame.iter_mut().enumerate() {
                 *slot = conv(if c % 2 == 0 { l } else { r });
             }

@@ -16,7 +16,12 @@ mod config;
 mod gfx;
 mod home;
 mod input;
+mod pages;
+mod profiles;
+mod quick;
+mod setup;
 mod shell;
+mod ui;
 mod video;
 
 use std::sync::Arc;
@@ -57,8 +62,12 @@ impl App {
         let size = self.video.as_ref()?.window.inner_size();
         let (sw, sh) = (size.width as f64, size.height as f64);
         let scale = (sw / W as f64).min(sh / H as f64);
-        let (ox, oy) = ((sw - W as f64 * scale) / 2.0, (sh - H as f64 * scale) / 2.0);
-        let (x, y) = ((p.x - ox) / scale, (p.y - oy) / scale);
+        let (sx, sy) = match self.shell.console.picture {
+            config::Picture::Standard => (scale, scale),
+            config::Picture::Stretch => (sw / W as f64, sh / H as f64),
+        };
+        let (ox, oy) = ((sw - W as f64 * sx) / 2.0, (sh - H as f64 * sy) / 2.0);
+        let (x, y) = ((p.x - ox) / sx, (p.y - oy) / sy);
         if x < 0.0 || y < 0.0 || x >= W as f64 || y >= H as f64 {
             return None;
         }
@@ -84,7 +93,12 @@ impl App {
             }
         }
 
+        let c = &self.shell.console;
+        self.input.swap_buttons = c.swap_buttons;
+        self.input.dead_zone = c.dead_zone as f32 / 100.0;
+        self.input.text_mode = self.shell.text_entry();
         self.input.poll();
+        self.shell.pads = self.input.pad_names();
         let actions = self.input.take();
         self.shell.update(dt, &actions);
         if self.shell.quit {
@@ -99,9 +113,10 @@ impl App {
         }
         self.shell.draw(&mut self.pix);
         let t = (now - self.start).as_secs_f32();
-        let signal = self.shell.console.signal;
+        let c = &self.shell.console;
+        let (signal, crt, picture) = (c.signal, c.crt, c.picture);
         if let Some(v) = &mut self.video {
-            v.present(self.pix.data(), signal, t);
+            v.present(self.pix.data(), signal, crt, picture, t);
         }
     }
 }
@@ -187,55 +202,73 @@ fn fake_hour() -> Option<f32> {
     std::env::var("TANDEM_HOUR").ok().and_then(|s| s.parse().ok())
 }
 
-/// Headless scripted session: boot, navigate, open things; save frames.
+/// Headless scripted session: boot, first-boot setup, home, settings, quick
+/// menu and power off; save frames. Uses a fresh console under DIR/home.
 fn capture(dir: &str) {
     std::fs::create_dir_all(dir).expect("create capture dir");
+    let home = std::path::Path::new(dir).join("home");
+    let _ = std::fs::remove_dir_all(&home);
+    std::env::set_var("TANDEM_HOME", &home);
     let mut shell = Shell::new(Console::default(), Audio::silent(), fake_hour());
     let mut pix = Pixmap::new(W, H).unwrap();
     use Action::*;
-    let script: &[(f32, Option<Action>, Option<&str>)] = &[
-        (0.40, None, Some("01_boot_black")),
-        (1.30, None, Some("02_boot_logo_fading_in")),
-        (3.00, None, Some("03_boot_logo")),
-        (7.00, None, Some("04_home_games")),
-        (7.50, Some(Down), None),
-        (8.20, None, Some("05_home_games_item2")),
-        (8.50, Some(Left), None),
-        (9.20, None, Some("06_home_music")),
-        (9.50, Some(Left), None),
-        (10.0, Some(Down), None),
-        (10.3, Some(Down), None),
-        (10.6, Some(Confirm), None),
-        (11.3, None, Some("07_system_information")),
-        (11.5, Some(Back), None),
-        (11.9, None, Some("07b_home_system")),
-        (12.0, Some(Click(420, 126)), None),
-        (13.2, None, Some("08_home_store_clicked")),
-        (13.3, Some(Confirm), None),
-        (13.8, None, Some("09_store_unavailable")),
-        (16.5, Some(HostMenu), None),
-        (16.8, None, Some("10_host_menu")),
+    enum S {
+        Wait(f32),
+        Do(Action),
+        Type(&'static str),
+        Shot(&'static str),
+    }
+    use S::*;
+    let script = [
+        Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),
+        Wait(4.6), Shot("03_setup_hardware"), Wait(2.0), Do(Confirm), Wait(0.5), Shot("04_setup_language"),
+        Do(Confirm), Wait(0.3), Do(Up), Wait(0.5), Shot("05_setup_cable_svideo"), Do(Down), Wait(0.2), Do(Confirm),
+        Wait(0.4), Shot("06_setup_test_card"), Do(Confirm), Wait(0.5), Shot("07_setup_clock"), Do(Confirm),
+        Wait(0.4), Type("Evie"), Wait(0.3), Shot("08_setup_name"), Do(Start), Wait(0.3), Do(Down), Do(Down),
+        Wait(0.5), Shot("09_setup_avatar"), Do(Confirm), Wait(0.2), Do(Down), Do(Down), Do(Down), Wait(0.4),
+        Shot("10_setup_colour"), Do(Confirm), Wait(0.5), Shot("11_setup_done"), Do(Confirm),
+        Wait(1.0), Shot("12_home_signed_in"), Wait(4.0),
+        Do(Left), Do(Left), Wait(0.7), Shot("13_home_system"), Do(Down), Do(Down), Wait(0.5), Do(Confirm),
+        Wait(0.6), Shot("14_display_settings"), Do(Confirm), Wait(0.2), Do(Up), Do(Up), Wait(0.4),
+        Shot("15_cable_picker"), Do(Back), Do(Down), Do(Down), Do(Down), Do(Confirm), Wait(0.5), Shot("16_test_card"),
+        Do(Back), Do(Back), Wait(0.5), Do(Up), Do(Up), Wait(0.4), Do(Confirm), Wait(0.6), Shot("17_profiles"),
+        Do(Confirm), Wait(0.6), Shot("18_profile_edit"), Do(Back), Do(Down), Do(Confirm), Wait(0.5), Type("Sam"),
+        Wait(0.3), Shot("19_new_profile_osk"), Do(Start), Wait(0.8), Shot("20_profile_created"), Do(Back),
+        Wait(0.6), Do(Home), Wait(0.5), Shot("21_quick_menu"), Do(Confirm), Wait(0.4), Shot("22_quick_switch"),
+        Do(Down), Do(Confirm), Wait(0.8), Shot("23_switched"), Wait(4.5), Do(Down), Do(Down), Do(Down),
+        Do(Down), Do(Down), Do(Down), Do(Down), Wait(0.5), Do(Confirm), Wait(0.6), Shot("24_hardware"), Do(Confirm), Wait(0.2), Do(Down),
+        Do(Down), Wait(0.3), Shot("25_bay_b_picker"), Do(Confirm), Wait(0.4), Shot("26_power_cycle_dialog"),
+        Do(Left), Do(Confirm), Wait(0.12), Shot("27_power_off_squash"), Wait(0.3), Shot("28_power_off_line"),
+        Wait(1.3), Wait(6.0), Shot("29_rebooted_home"), Do(HostMenu), Wait(0.2), Shot("30_host_menu"), Do(Back),
+        Do(Home), Wait(0.3), Do(Up), Do(Down), Do(Down), Do(Confirm), Wait(2.5), Shot("31_screensaver"),
     ];
     let dt = 1.0 / 60.0;
-    let mut t = 0.0;
-    let mut next = 0;
-    while next < script.len() {
-        let mut actions = Vec::new();
-        while next < script.len() && script[next].0 <= t {
-            let (_, action, shot) = script[next];
-            if let Some(a) = action {
-                actions.push(a);
+    for step in script {
+        match step {
+            Wait(secs) => {
+                let mut t = 0.0;
+                while t < secs {
+                    shell.update(dt, &[]);
+                    shell.draw(&mut pix);
+                    t += dt;
+                }
             }
-            if let Some(name) = shot {
+            Do(a) => {
+                shell.update(dt, &[a]);
+                shell.draw(&mut pix);
+            }
+            Type(text) => {
+                for ch in text.chars() {
+                    shell.update(dt, &[Char(ch)]);
+                }
+            }
+            Shot(name) => {
                 shell.draw(&mut pix);
                 let path = format!("{dir}/{name}.png");
                 pix.save_png(&path).expect("save png");
                 println!("captured {path}");
             }
-            next += 1;
         }
-        shell.update(dt, &actions);
-        t += dt;
     }
 }
 

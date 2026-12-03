@@ -67,6 +67,11 @@ pub enum Placeholder {
     BayB { fitted: bool },
     SystemInfo,
     Creator,
+    Display,
+    Sound,
+    Clock,
+    Pad,
+    Hardware,
 }
 
 // --------------------------------------------------------------------------
@@ -76,6 +81,8 @@ pub enum Placeholder {
 struct Pen {
     c: f32,
     u: f32,
+    /// Glyph scale (1 = full icon size).
+    s: f32,
     lines: PathBuilder,
     dashed: PathBuilder,
     fills: PathBuilder,
@@ -87,13 +94,14 @@ impl Pen {
             c: canvas / 2.0,
             // the glyph spans 64% of the canvas; the rest is room for the glow
             u: canvas * 0.32,
+            s: 1.0,
             lines: PathBuilder::new(),
             dashed: PathBuilder::new(),
             fills: PathBuilder::new(),
         }
     }
     fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.c + x * self.u, self.c + y * self.u)
+        (self.c + x * self.u * self.s, self.c + y * self.u * self.s)
     }
     fn m(&mut self, x: f32, y: f32) {
         let (x, y) = self.p(x, y);
@@ -116,15 +124,15 @@ impl Pen {
     }
     fn circle(&mut self, x: f32, y: f32, r: f32) {
         let (x, y) = self.p(x, y);
-        self.lines.push_circle(x, y, r * self.u);
+        self.lines.push_circle(x, y, r * self.u * self.s);
     }
     fn dashed_circle(&mut self, x: f32, y: f32, r: f32) {
         let (x, y) = self.p(x, y);
-        self.dashed.push_circle(x, y, r * self.u);
+        self.dashed.push_circle(x, y, r * self.u * self.s);
     }
     fn dot(&mut self, x: f32, y: f32, r: f32) {
         let (x, y) = self.p(x, y);
-        self.fills.push_circle(x, y, r * self.u);
+        self.fills.push_circle(x, y, r * self.u * self.s);
     }
     /// Arc of radius r around (x, y), angles in degrees, 0 = right, clockwise.
     fn arc(&mut self, x: f32, y: f32, r: f32, a0: f32, a1: f32) {
@@ -137,14 +145,15 @@ impl Pen {
     }
     fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, dashed: bool) {
         let (px, py) = self.p(x, y);
-        if let Some(path) = rounded_rect(px, py, w * self.u, h * self.u, r * self.u) {
+        let k = self.u * self.s;
+        if let Some(path) = rounded_rect(px, py, w * k, h * k, r * k) {
             let pb = if dashed { &mut self.dashed } else { &mut self.lines };
             pb.push_path(&path);
         }
     }
     fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let (px, py) = self.p(x, y);
-        if let Some(r) = tiny_skia::Rect::from_xywh(px, py, w * self.u, h * self.u) {
+        if let Some(r) = tiny_skia::Rect::from_xywh(px, py, w * self.u * self.s, h * self.u * self.s) {
             self.fills.push_rect(r);
         }
     }
@@ -317,6 +326,71 @@ fn draw_icon(which: Placeholder, p: &mut Pen) {
             p.seg(-0.8, 0.36, -0.8, 0.46);
             p.seg(0.8, 0.36, 0.8, 0.46);
         }
+        Placeholder::Display => {
+            // a 2006 CRT television
+            p.rrect(-0.95, -0.7, 1.9, 1.34, 0.18, false);
+            p.rrect(-0.78, -0.55, 1.3, 1.04, 0.14, false);
+            p.dot(0.73, -0.3, 0.06);
+            p.dot(0.73, -0.08, 0.06);
+            p.seg(-0.5, 0.64, -0.62, 0.86);
+            p.seg(0.5, 0.64, 0.62, 0.86);
+        }
+        Placeholder::Sound => {
+            p.m(-0.85, -0.28);
+            p.l(-0.5, -0.28);
+            p.l(-0.05, -0.68);
+            p.l(-0.05, 0.68);
+            p.l(-0.5, 0.28);
+            p.l(-0.85, 0.28);
+            p.close();
+            p.arc(-0.05, 0.0, 0.42, -45.0, 45.0);
+            p.arc(-0.05, 0.0, 0.72, -50.0, 50.0);
+        }
+        Placeholder::Clock => {
+            p.circle(0.0, 0.0, 0.92);
+            p.seg(0.0, 0.0, 0.0, -0.58);
+            p.seg(0.0, 0.0, 0.4, 0.22);
+            for i in 0..12 {
+                let a = (i as f32 * 30.0f32).to_radians();
+                let r0 = if i % 3 == 0 { 0.7 } else { 0.78 };
+                p.seg(r0 * a.cos(), r0 * a.sin(), 0.84 * a.cos(), 0.84 * a.sin());
+            }
+        }
+        Placeholder::Pad => {
+            // controller from the front, with its LCD
+            p.m(-0.58, -0.42);
+            p.l(0.58, -0.42);
+            p.cu(0.86, -0.42, 0.98, -0.12, 0.98, 0.24);
+            p.cu(0.98, 0.56, 0.8, 0.64, 0.68, 0.5);
+            p.l(0.44, 0.22);
+            p.l(-0.44, 0.22);
+            p.l(-0.68, 0.5);
+            p.cu(-0.8, 0.64, -0.98, 0.56, -0.98, 0.24);
+            p.cu(-0.98, -0.12, -0.86, -0.42, -0.58, -0.42);
+            p.close();
+            p.rrect(-0.22, -0.3, 0.44, 0.26, 0.04, false);
+            p.circle(-0.52, -0.06, 0.13);
+            p.circle(0.52, -0.06, 0.13);
+            p.seg(-0.6, -0.62, -0.3, -0.62);
+            p.seg(0.3, -0.62, 0.6, -0.62);
+        }
+        Placeholder::Hardware => {
+            // the console seen from above at an angle: a flat deck
+            p.m(-0.95, -0.05);
+            p.l(-0.55, -0.45);
+            p.l(0.95, -0.45);
+            p.l(0.95, 0.12);
+            p.l(0.55, 0.52);
+            p.l(-0.95, 0.52);
+            p.close();
+            p.m(-0.95, -0.05);
+            p.l(0.55, -0.05);
+            p.l(0.95, -0.45);
+            p.seg(0.55, -0.05, 0.55, 0.52);
+            p.seg(-0.8, 0.16, -0.25, 0.16);
+            p.seg(-0.1, 0.16, 0.42, 0.16);
+            p.dot(0.38, 0.38, 0.05);
+        }
         Placeholder::Creator => {
             p.m(-0.38, -0.56);
             p.l(-0.92, 0.0);
@@ -365,6 +439,103 @@ fn glow_of(src: &Pixmap, radius: usize) -> Pixmap {
         px.copy_from_slice(&[v, v, v, v]);
     }
     out
+}
+
+fn draw_avatar(which: u8, p: &mut Pen) {
+    match which % 8 {
+        0 => {
+            // an anti-grav racer from above
+            p.m(0.0, -0.9);
+            p.l(0.55, 0.6);
+            p.l(0.2, 0.45);
+            p.l(0.0, 0.75);
+            p.l(-0.2, 0.45);
+            p.l(-0.55, 0.6);
+            p.close();
+            p.seg(0.0, -0.35, 0.0, 0.2);
+        }
+        1 => {
+            for i in 0..=10 {
+                let a = (-90.0 + i as f32 * 36.0f32).to_radians();
+                let r = if i % 2 == 0 { 0.92 } else { 0.4 };
+                if i == 0 { p.m(r * a.cos(), r * a.sin() + 0.08) } else { p.l(r * a.cos(), r * a.sin() + 0.08) }
+            }
+        }
+        2 => {
+            p.dot(-0.22, 0.52, 0.24);
+            p.seg(0.0, 0.48, 0.0, -0.82);
+            p.m(0.0, -0.82);
+            p.cu(0.3, -0.6, 0.55, -0.4, 0.38, -0.05);
+        }
+        3 => {
+            for dy in [-0.3f32, 0.3] {
+                for i in 0..=24 {
+                    let x = -0.95 + i as f32 / 24.0 * 1.9;
+                    let y = dy + 0.28 * (x * 3.3 + dy * 4.0).sin();
+                    if i == 0 { p.m(x, y) } else { p.l(x, y) }
+                }
+            }
+        }
+        4 => {
+            p.circle(0.0, 0.0, 0.5);
+            let rot = (-20.0f32).to_radians();
+            for i in 0..=40 {
+                let t = std::f32::consts::PI * (0.08 + 0.84 * i as f32 / 40.0);
+                let (x, y) = (0.98 * t.cos(), 0.3 * t.sin());
+                let (rx, ry) = (x * rot.cos() - y * rot.sin(), x * rot.sin() + y * rot.cos());
+                if i == 0 { p.m(rx, ry) } else { p.l(rx, ry) }
+            }
+        }
+        5 => {
+            p.m(0.15, -0.9);
+            p.l(-0.45, 0.1);
+            p.l(0.0, 0.1);
+            p.l(-0.15, 0.9);
+            p.l(0.45, -0.15);
+            p.l(0.0, -0.15);
+            p.close();
+        }
+        6 => {
+            p.m(-0.62, -0.05);
+            p.l(-0.62, -0.82);
+            p.l(-0.24, -0.46);
+            p.l(0.24, -0.46);
+            p.l(0.62, -0.82);
+            p.l(0.62, -0.05);
+            p.cu(0.62, 0.72, -0.62, 0.72, -0.62, -0.05);
+            p.close();
+            p.dot(-0.24, 0.0, 0.07);
+            p.dot(0.24, 0.0, 0.07);
+            p.seg(-0.08, 0.22, 0.0, 0.28);
+            p.seg(0.08, 0.22, 0.0, 0.28);
+        }
+        _ => {
+            p.m(-0.62, 0.72);
+            p.cu(-0.72, -0.3, 0.2, -0.8, 0.82, -0.82);
+            p.cu(0.82, 0.0, 0.2, 0.76, -0.62, 0.72);
+            p.close();
+            p.seg(-0.62, 0.72, 0.36, -0.36);
+        }
+    }
+}
+
+/// A profile's avatar: a line-art glyph inside a ring of the profile colour.
+pub fn avatar(which: u8, rgb: [u8; 3]) -> Art {
+    let shape = Shape::Icon;
+    let size = shape.canvas();
+    let mut pix = Pixmap::new(size, size).expect("avatar pixmap");
+    let c = size as f32 / 2.0;
+    let ring = size as f32 * 0.4;
+    if let Some(p) = gfx::circle(c, c, ring) {
+        gfx::fill_path(&mut pix, &p, Rgba(rgb[0], rgb[1], rgb[2], 70));
+        stroke_path(&mut pix, &p, Rgba(rgb[0], rgb[1], rgb[2], 255), size as f32 * 0.03);
+    }
+    let mut pen = Pen::new(size as f32);
+    pen.s = 0.62;
+    draw_avatar(which, &mut pen);
+    pen.finish(&mut pix);
+    let glow = glow_of(&pix, (size / 40) as usize);
+    Art { shape, pixmap: pix, glow: Some(glow), tint: None }
 }
 
 pub fn placeholder(which: Placeholder) -> Art {

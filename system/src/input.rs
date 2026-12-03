@@ -5,6 +5,7 @@
 //!   I   (confirm)       -> Enter / Space, gamepad south button
 //!   II  (back)          -> Backspace / Escape, gamepad east button
 //!   Start               -> Tab, gamepad start
+//!   Home (quick menu)   -> Home key or F1, gamepad guide/PS button
 //! The host menu (outside the console) is F10, or Select + Start on a pad.
 //!
 //! Mouse: wheel scrolls lists (shift or a horizontal wheel moves between
@@ -28,7 +29,13 @@ pub enum Action {
     Confirm,
     Back,
     Start,
+    /// The quick menu: power, profiles, notifications.
+    Home,
     HostMenu,
+    /// A typed character (only while text entry is active).
+    Char(char),
+    /// Delete the last character (Backspace while text entry is active).
+    Erase,
     /// Left click at a framebuffer position.
     Click(i16, i16),
 }
@@ -40,6 +47,12 @@ pub struct Input {
     stick_next: Option<Instant>,
     select_held: bool,
     wheel_acc: f32,
+    /// While true, printable keys type text instead of navigating.
+    pub text_mode: bool,
+    /// Swap I and II (from the console's controller settings).
+    pub swap_buttons: bool,
+    /// Left stick dead zone, 0..1.
+    pub dead_zone: f32,
 }
 
 impl Input {
@@ -55,7 +68,8 @@ impl Input {
         } else {
             None
         };
-        Input { queue: Vec::new(), gilrs, stick_dir: None, stick_next: None, select_held: false, wheel_acc: 0.0 }
+        Input { queue: Vec::new(), gilrs, stick_dir: None, stick_next: None, select_held: false, wheel_acc: 0.0,
+                text_mode: false, swap_buttons: false, dead_zone: 0.2 }
     }
 
     pub fn key(&mut self, event: &KeyEvent) {
@@ -63,6 +77,29 @@ impl Input {
             return;
         }
         let PhysicalKey::Code(code) = event.physical_key else { return };
+        if self.text_mode {
+            let special = match code {
+                KeyCode::Backspace => Some(Action::Erase),
+                KeyCode::Escape => Some(Action::Back),
+                KeyCode::Enter | KeyCode::NumpadEnter => Some(Action::Start),
+                KeyCode::ArrowUp => Some(Action::Up),
+                KeyCode::ArrowDown => Some(Action::Down),
+                KeyCode::ArrowLeft => Some(Action::Left),
+                KeyCode::ArrowRight => Some(Action::Right),
+                KeyCode::F10 => Some(Action::HostMenu),
+                _ => None,
+            };
+            if let Some(a) = special {
+                self.queue.push(a);
+                return;
+            }
+            if let Some(t) = &event.text {
+                for ch in t.chars().filter(|c| !c.is_control()) {
+                    self.queue.push(Action::Char(ch));
+                }
+            }
+            return;
+        }
         let action = match code {
             KeyCode::ArrowUp | KeyCode::KeyW => Action::Up,
             KeyCode::ArrowDown | KeyCode::KeyS => Action::Down,
@@ -71,6 +108,7 @@ impl Input {
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Action::Confirm,
             KeyCode::Backspace | KeyCode::Escape => Action::Back,
             KeyCode::Tab => Action::Start,
+            KeyCode::Home | KeyCode::F1 => Action::Home,
             KeyCode::F10 => Action::HostMenu,
             _ => return,
         };
@@ -93,8 +131,12 @@ impl Input {
                         Button::DPadDown => Some(Action::Down),
                         Button::DPadLeft => Some(Action::Left),
                         Button::DPadRight => Some(Action::Right),
+                        Button::South if self.swap_buttons => Some(Action::Back),
+                        Button::East if self.swap_buttons => Some(Action::Confirm),
                         Button::South => Some(Action::Confirm),
                         Button::East => Some(Action::Back),
+                        Button::West if self.text_mode => Some(Action::Erase),
+                        Button::Mode => Some(Action::Home),
                         Button::Start if self.select_held => Some(Action::HostMenu),
                         Button::Start => Some(Action::Start),
                         Button::Select => {
@@ -116,7 +158,8 @@ impl Input {
         for (_, pad) in g.gamepads() {
             let x = pad.value(Axis::LeftStickX);
             let y = pad.value(Axis::LeftStickY);
-            if x.abs() > 0.6 || y.abs() > 0.6 {
+            let edge = (0.6f32).max(self.dead_zone + 0.25);
+            if x.abs() > edge || y.abs() > edge {
                 dir = Some(if x.abs() > y.abs() {
                     if x > 0.0 { Action::Right } else { Action::Left }
                 } else if y > 0.0 {
@@ -159,6 +202,13 @@ impl Input {
             });
             self.wheel_acc -= self.wheel_acc.signum();
         }
+    }
+
+    pub fn pad_names(&self) -> Vec<String> {
+        self.gilrs
+            .as_ref()
+            .map(|g| g.gamepads().map(|(_, p)| p.name().to_string()).collect())
+            .unwrap_or_default()
     }
 
     pub fn take(&mut self) -> Vec<Action> {
