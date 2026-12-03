@@ -37,8 +37,8 @@ OPEN: confirm the name reads as company "Intella", console "Tandem".
 | Audio | "Chorus" DSP: 64 hardware voices, ADPCM, 48 kHz mixing, 3D positional audio, Dolby Digital 5.1 encode; 24-bit/96 kHz DAC |
 | Bay A | 6x DVD-ROM (~3 MB/s inner, ~8 MB/s outer, ~110 ms average seek). Reads CD-R/CD-RW at 24x. Plays audio CDs |
 | Bay B | Empty at launch. Accepts one module (section 4) |
-| Video out | 480i / 480p / 576i standard; 720p and 1080i only for games that opt in. Native render target 640×480 |
-| Audio out | Analog stereo plus optical S/PDIF |
+| Video out | Composite, S-Video and component jacks. 480i / 480p / 576i standard; 720p and 1080i only for games that opt in. Native render target 640×480 |
+| Audio out | Analog stereo (RCA) plus coaxial and optical S/PDIF (see section 9) |
 | Saves | 16 MB internal flash, plus "Intella Key" USB save sticks |
 | Network | None built in at launch (Network module, 2004; built in on Tandem Slim, 2006) |
 
@@ -148,16 +148,48 @@ unreliable. It is a fault model, not a progress bar.
 
 ## 8. Controller
 
-Conventional, comfortable dual-analog pad. Its one twist is a **small monochrome
-LCD** that shows game-driven data (for example a racer's speedometer, or a map).
+Styled to match the console: a graphite shell with crisp chamfered edges and a
+brushed-aluminium faceplate. Its one twist is a **96 × 64 pixel monochrome LCD**,
+set flush in the faceplate like the console's display, that shows game-driven
+data (for example a racer's lap, speed and rev bar).
 
-OPEN: full controller design — shape, button layout, LCD resolution and refresh
-rate, and the SDK interface for drawing to it. To be designed after the console's
-look is settled.
+| Control | Detail |
+|---|---|
+| D-pad | Upper left, single cross cap in an octagonal well |
+| Face keys | Upper right, four square keycaps marked I, II, III, IV (teal, amber, coral, violet glyphs) |
+| Sticks | Low and symmetric, rubber caps on knurled aluminium skirts like hi-fi knobs, clickable |
+| Menu / Start | Slim transport-style buttons between the sticks |
+| Shoulders | Two digital bumpers on the front edge, two analog triggers below them |
+| Connection | Wired; USB 1.1 electrically, with Intella's own keyed plug |
+
+OPEN: LCD refresh rate and greyscale depth, and the SDK interface for drawing to it.
 
 ---
 
-## 9. Simulator architecture (real project)
+## 9. Ports
+
+| Location | Port | Detail |
+|---|---|---|
+| Front | 4 × controller ports | USB 1.1 electrically, Intella-keyed connector |
+| Front | Intella Key slot | USB, for save sticks |
+| Front | IR receiver | Behind the display window, for a DVD/CD remote |
+| Rear | Composite (RCA) + S-Video | Standard-definition TVs |
+| Rear | Component YPbPr (3 × RCA) | 480p, 720p, 1080i |
+| Rear | Stereo analog audio (RCA L/R) | From the 24-bit/96 kHz DAC |
+| Rear | Coaxial + optical S/PDIF | 5.1 surround and bit-perfect CD audio |
+| Rear | Bay B port window | Removable cover; the fitted module's own jacks appear here (Network module: Ethernet + phone line; Media/TV module: aerial in) |
+| Rear | AC inlet | Internal power supply, no brick |
+| Rear | Ethernet | Tandem Slim (2006) only |
+| Internal | Bay B connector | IDE/ATA + PCI-style expansion bus + power; one connector serves every module type |
+
+### 3D models
+
+`hardware/models/build_models.py` builds the console and controller in Blender
+(via the `bpy` Python module) and writes `.blend` and `.glb` models plus renders.
+
+---
+
+## 10. Simulator architecture (real project)
 
 - **Delivered as** a Linux AppImage. The app is the console: boot animation, dashboard, OS services.
 - **Language:** Rust.
@@ -176,7 +208,7 @@ could not exist.
 
 ---
 
-## 10. Roadmap
+## 11. Roadmap
 
 1. Spec site: full hardware spec, block diagrams, memory map, timeline.
 2. Runtime and AppImage: WebAssembly sandbox with cycle metering; simulated GPU, Conduit, Chorus, drives, Bay B, network.
@@ -185,10 +217,10 @@ could not exist.
 5. First game: an arcade racer, burnable to CD-RW.
 6. Renders: console, Bay B modules, controller.
 
-## 11. Open questions
+## 12. Open questions
 
 - Name confirmation (section 1).
 - Store and module combinations on the original Tandem (section 5).
-- Full controller design (section 8).
+- Controller LCD details and SDK interface (section 8).
 - Store catalogue format and package signing (section 5).
 - Whether to add hardware oddities (hot-swap tricks, thermal quirks, secret hardware, regional variants) — not yet decided.
