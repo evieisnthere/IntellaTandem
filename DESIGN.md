@@ -1,0 +1,194 @@
+# Intella Tandem — Design Document
+
+> Working design record for the Intella Tandem, a fictional 2003 games console,
+> and for the software that simulates it. Fictional-world facts ("in 2004 Intella
+> shipped…") and real-project facts ("the runtime does…") are both kept here;
+> where a section describes the simulator rather than the fictional hardware, it
+> says so.
+
+Status: **draft — decisions locked unless marked OPEN**
+
+---
+
+## 1. Identity
+
+| | |
+|---|---|
+| Maker | **Intella** — a PC chip company entering consoles |
+| Console | **Tandem** (named for its two side-by-side drive bays) |
+| Launch | 2003, mid-generation: stronger than PS2/Xbox/GameCube, before the HD generation |
+| Philosophy | Balanced and elegant. Under the hood it is a weaker PC, fully locked down to Intella's own gaming OS |
+| Form factor | Wide, low deck styled like a hi-fi component; Bay A and Bay B side by side on the front |
+| Market fate | Surprise hit. The cheap base model plus optional modules ("buy in cheap, grow later") worked |
+| Homebrew | Officially sanctioned, sandboxed **Creator Mode** (distributed on disc) |
+
+OPEN: confirm the name reads as company "Intella", console "Tandem".
+
+---
+
+## 2. Core hardware (launch, 2003)
+
+| Part | Spec |
+|---|---|
+| CPU | Intella C7: x86-derived, 1.0 GHz, 128 KB L2, SSE-style SIMD |
+| GPU | Intella "Lumen": 250 MHz, 4 pixel pipelines (~1 Gpixel/s), 2 vertex shader units. Vertex programs up to 128 instructions with 96 constants; pixel programs up to 8 texture + 16 arithmetic instructions; max 4 textures per pass |
+| Memory | 64 MB unified DDR, 6.4 GB/s, shared by CPU, GPU and Conduit |
+| Streaming engine | "Conduit": 4-channel DMA co-processor, hardware LZ decompressor (~40 MB/s), scatter-gather, completion interrupts |
+| Audio | "Chorus" DSP: 64 hardware voices, ADPCM, 48 kHz mixing, 3D positional audio, Dolby Digital 5.1 encode; 24-bit/96 kHz DAC |
+| Bay A | 6x DVD-ROM (~3 MB/s inner, ~8 MB/s outer, ~110 ms average seek). Reads CD-R/CD-RW at 24x. Plays audio CDs |
+| Bay B | Empty at launch. Accepts one module (section 4) |
+| Video out | 480i / 480p / 576i standard; 720p and 1080i only for games that opt in. Native render target 640×480 |
+| Audio out | Analog stereo plus optical S/PDIF |
+| Saves | 16 MB internal flash, plus "Intella Key" USB save sticks |
+| Network | None built in at launch (Network module, 2004; built in on Tandem Slim, 2006) |
+
+---
+
+## 3. Hardware quirks (enforced by the simulator)
+
+These are real constraints in the simulation, not flavour text. Each one will be
+documented in the developer guide with symptoms and workarounds.
+
+1. **Pixel shader precision.** Values are 12-bit fixed point, clamped to [-8, 8]. Exceeding it causes banding and clamping.
+2. **Conduit alignment.** DMA targets must be 32-byte aligned; misaligned addresses silently round down.
+3. **Swizzled textures.** The GPU only samples its tiled layout; linear textures are allowed only as small render targets.
+4. **Command FIFO is a 512 KB ring.** Writing past the GPU's read pointer corrupts the frame.
+5. **Paletted textures** (8-bit) are cheap and fast; the PC heritage shows.
+6. **Disc layout matters.** Seek costs reward placing assets that are used together next to each other. The mastering tool includes a layout optimiser.
+7. **Bay B is dynamic.** Games must query which module is present and handle hot unplug.
+8. **Bandwidth contention.** Heavy Conduit streaming measurably slows rendering, because the 64 MB pool is shared.
+9. **Frame budget.** About 16.7M CPU cycles per 60 Hz frame; overrunning drops the frame.
+
+---
+
+## 4. Bay B modules and timeline
+
+| Year | Hardware |
+|---|---|
+| 2003 | **Tandem** launches with Bay B empty. **DVD module** (second spindle for two-disc games) |
+| 2004 | **HDD module** (20 GB, ~25 MB/s, ~12 ms seek). **Network module** (Ethernet + 56k modem + **2 GB** cache drive) |
+| 2005 | **Accelerator module "Overdrive"**: +64 MB RAM and a CPU clock unlock to 1.33 GHz. Controversial |
+| 2006 | **Media/TV module** (tuner + DVR). **Tandem Slim** with Ethernet built in, freeing Bay B for the HDD. **"Horizon" dashboard update** (cross-bar style home screen) and the **Intella Store** opens |
+
+Two-disc games: with a Bay B DVD module, discs cross over seamlessly; without
+one, the game prompts for a disc swap.
+
+---
+
+## 5. Intella Store
+
+Requires network access (Network module, or Tandem Slim) and storage
+(the Network module's 2 GB cache drive or an HDD).
+
+- With only the Network module's 2 GB drive, the store offers small downloadable titles that fit in it.
+- Full-size store games need an HDD: a Slim with the HDD module, or an original Tandem with the HDD module (store access then needs the Slim's built-in Ethernet; OPEN: confirm an original Tandem can't have both modules at once, which is the point of the single bay).
+
+Every title carries a **distribution flag**, which also determines load speed:
+
+| Flag | Loads from | Simulated speed |
+|---|---|---|
+| Disc only | Bay A DVD | ~3–8 MB/s, ~110 ms seeks |
+| Store only | HDD or 2 GB cache drive | ~25 MB/s, ~12 ms seeks |
+| Both | Disc, with optional install to HDD | Disc speed until installed, then HDD speed |
+
+The SDK tells a game which source it is running from, so it can tune its streaming.
+
+### Store sources (real project)
+
+The store's catalogue is pulled from GitHub repositories.
+
+- **Official source:** a `store/` folder in this repository (`evieisnthere/IntellaTandem`). It holds a catalogue index plus one entry per game: metadata, distribution flag, box art, and the game package.
+- **Extra sources:** users add further GitHub repositories in the dashboard's settings. Each one uses the same `store/` layout. Their games are shown under the source's name and marked as unofficial.
+- **Large packages:** GitHub rejects files over 100 MB, so large game packages are attached to GitHub Releases and the catalogue entry points to them.
+- **Era speeds still apply.** The real download from GitHub may finish in seconds, but the console reveals it at the simulated connection's speed, with its drops and resumes (section 6). An optional developer setting skips the throttle.
+- **Safety:** every game runs in the WebAssembly sandbox whatever its source, so a game from an extra repository can only use the console's own APIs.
+
+OPEN: exact catalogue file format, and whether official packages are signed.
+
+---
+
+## 6. Network simulation
+
+The network behaves like a real 2003–2006 home connection: slow, laggy and
+unreliable. It is a fault model, not a progress bar.
+
+### Connection profiles
+
+| Profile | Down | Up | Latency | Behaviour |
+|---|---|---|---|---|
+| 56k modem | ~40–50 kbit/s | ~28–33.6 kbit/s | 150–250 ms | ~20 s dial and handshake (with modem sounds); line noise retrains; random disconnects; optional "someone picked up the phone" drop |
+| Early DSL (2004) | 256–768 kbit/s | 128 kbit/s | 40–80 ms | Occasional resyncs; distance from exchange sets the line rate |
+| Cable (2005) | 1–3 Mbit/s | 256–384 kbit/s | 20–60 ms | Evening congestion slows it noticeably; jitter |
+| Good broadband (2006) | 3–8 Mbit/s | 512 kbit/s | 20–40 ms | Rare outages |
+
+### Modelled effects
+
+- Bandwidth cap, latency, jitter and packet loss per profile.
+- Intermittent outages of a few seconds to a few minutes, at a rate per profile.
+- Time-of-day congestion on shared connections.
+- Mid-download drops: store downloads must resume; a 600 MB game on a 1 Mbit/s line takes about 80 minutes.
+- Online play sees real lag and loss; games must cope with them.
+
+### Developer controls (Creator Mode)
+
+- Pick a profile, or force conditions (for example "drop the line now", "2% packet loss").
+- A fixed random seed makes network conditions reproducible for testing.
+
+---
+
+## 7. Audio and CD playback
+
+- Audio CDs play from Bay A through the dashboard's CD player.
+- CD audio is extracted digitally, so with an HDD albums can be copied to the drive.
+- Copied music can be used as **custom soundtracks** in games that support them.
+- Output path: Chorus DSP → 24-bit/96 kHz DAC → analog stereo, plus bit-perfect optical S/PDIF.
+- In the simulator, real audio CDs in the PC's drive play through this path.
+
+---
+
+## 8. Controller
+
+Conventional, comfortable dual-analog pad. Its one twist is a **small monochrome
+LCD** that shows game-driven data (for example a racer's speedometer, or a map).
+
+OPEN: full controller design — shape, button layout, LCD resolution and refresh
+rate, and the SDK interface for drawing to it. To be designed after the console's
+look is settled.
+
+---
+
+## 9. Simulator architecture (real project)
+
+- **Delivered as** a Linux AppImage. The app is the console: boot animation, dashboard, OS services.
+- **Language:** Rust.
+- **Games are WebAssembly**, run in a sandbox. The game's linear memory is exactly the console's 64 MB of RAM (128 MB with Overdrive), and every instruction has a cycle cost.
+- **Real hardware simulation.** The GPU, Conduit, Chorus, disc drives, Bay B and network are simulated units with their own timing, not convenience APIs. GPU work is submitted through a command FIFO in the console's own shader assembly; shaders are translated to run on the host GPU with the console's limits and quirks enforced.
+- **Discs:** games boot from a real CD-RW or DVD in the PC's drive, or from an ISO. Reads are throttled to Tandem speeds, with simulated seeks.
+- **Dashboard:** launch-era menu, plus the 2006 Horizon home screen and store.
+- **SDK:** headers, shader assembler, disc mastering tool with layout optimiser, and a developer guide covering every quirk in section 3.
+
+### Real console later
+
+The design is kept buildable: a real Tandem would be a small x86 board running
+this runtime as its OS, with Bay A as a real DVD drive and Bay B modules mapped
+to real SATA or USB hardware. Nothing in the spec should require hardware that
+could not exist.
+
+---
+
+## 10. Roadmap
+
+1. Spec site: full hardware spec, block diagrams, memory map, timeline.
+2. Runtime and AppImage: WebAssembly sandbox with cycle metering; simulated GPU, Conduit, Chorus, drives, Bay B, network.
+3. SDK and developer documentation.
+4. Dashboard: launch menu, Horizon home screen, store.
+5. First game: an arcade racer, burnable to CD-RW.
+6. Renders: console, Bay B modules, controller.
+
+## 11. Open questions
+
+- Name confirmation (section 1).
+- Store and module combinations on the original Tandem (section 5).
+- Full controller design (section 8).
+- Store catalogue format and package signing (section 5).
+- Whether to add hardware oddities (hot-swap tricks, thermal quirks, secret hardware, regional variants) — not yet decided.
