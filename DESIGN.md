@@ -206,7 +206,12 @@ The app should feel like owning the console, not running an emulator.
 - **Fullscreen "TV".** The app takes over the screen; no window chrome or menus. A hidden key combination opens a host settings overlay, styled so it is clearly not part of the console.
 - **Hardware sounds.** Disc spin-up and seek noise, fan hum, tray motor, Bay B module clunk, modem handshake. Each has its own volume.
 - **Signal look.** The "cable" chosen in settings sets the picture: composite (colour bleed, dot crawl), S-Video, or component (clean, progressive), shown on a simulated CRT with scanlines and overscan. A plain digital output is also available.
-- **Power and first boot.** The app starts in standby with only the power LED lit. Pressing power plays the boot sequence. The first run walks through setup: language, TV type and aspect ratio, date and time.
+- **Power on and boot.** Launching the app is pressing the power button. The boot sequence always plays in full (it cannot be skipped) and takes about 4–6 seconds:
+  1. Black screen, then the "whoosh" sound.
+  2. The **intella** wordmark fades in with **TANDEM** beneath it, glowing soft cyan like the console's front display. Minimal, hi-fi styling.
+  3. The home screen.
+- **First boot.** On the very first run only, setup screens (language, TV type and aspect ratio, date and time) come between the logo and the home screen.
+- **Disc at boot.** The console always goes to the home screen, even with a disc in Bay A; the disc is shown there as the first item, ready to launch.
 - **Imperfect media.** Scratched or dirty discs cause read retries and slowdowns, and occasionally a "disc unreadable" error.
 - **Controller LCD.** Shown as a screen-corner overlay, in a separate window (for a second monitor), or off. Later, a real small USB screen could be supported.
 - **Clock and firmware.** The console uses the real date. The firmware version (2003 launch, 2004, 2006 Horizon) is chosen in settings, and each one unlocks its own features.
