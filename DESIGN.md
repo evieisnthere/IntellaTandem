@@ -236,12 +236,16 @@ could not exist.
 
 ## 11. Roadmap
 
-1. Spec site: full hardware spec, block diagrams, memory map, timeline.
-2. Runtime and AppImage: WebAssembly sandbox with cycle metering; simulated GPU, Conduit, Chorus, drives, Bay B, network.
-3. SDK and developer documentation.
-4. Dashboard: launch menu, Horizon home screen, store.
-5. First game: an arcade racer, burnable to CD-RW.
-6. Renders: console, Bay B modules, controller.
+Done:
+- Renders and models of the console, Bay B modules and controller; logo and boot chord.
+- System shell and AppImage: boot sequence, Horizon home screen with line-art icons, CRT/cable looks, synth UI sounds, keyboard, mouse and gamepad input.
+
+Next, in order (each step needs the one before it):
+1. **Bay A**: use the host's real optical drive (/dev/sr*) or an ISO; read the disc's `TANDEM.TOML` manifest; audio CDs to the CD player.
+2. **Runtime**: the WebAssembly sandbox with cycle metering, and the simulated hardware (GPU command FIFO and shader assembly, Conduit streaming, Chorus audio, drive timing, Bay B, network). Launch a game from Bay A or the HDD.
+3. **SDK and developer documentation**: the hardware quirks, the API, a disc-building tool.
+4. **First game: the anti-grav racer** (section 13), burnable to CD-RW.
+5. Settings and first-boot setup, CD player with online lookup, store from GitHub repositories, controller LCD, 2003 launch menu.
 
 ## 12. Open questions
 
@@ -250,3 +254,14 @@ could not exist.
 - Controller LCD details and SDK interface (section 8).
 - Store catalogue format and package signing (section 5).
 - Whether to add hardware oddities (hot-swap tricks, thermal quirks, secret hardware, regional variants) — not yet decided.
+
+## 13. First game: anti-grav racer (working design)
+
+A fast anti-gravity racer in the spirit of F-Zero, made to show off the Tandem.
+
+- **World:** a glossy future racing league. Clean corporate-future look: chrome craft, sponsor decals, neon city circuits, broadcast-style presentation.
+- **Campaign:** a career season. You start as a rookie pilot, race cups across tiers, earn credits, upgrade or buy craft, and meet rival pilots with light story between events.
+- **Visuals:** full 3D polygons on the simulated shader GPU, streaming track sections through Conduit.
+- **First build:** several rough tracks and the campaign skeleton, then polish.
+- **Controller LCD:** lap, position and speed bar.
+
