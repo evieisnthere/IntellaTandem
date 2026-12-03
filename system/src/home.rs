@@ -66,6 +66,7 @@ pub struct Home {
     time: f32,
     fade_in: f32,
     tint: [f32; 3],
+    tint_amount: f32,
     panel: Option<(Panel, f32)>,
     toast: Option<(String, f32)>,
     fake_hour: Option<f32>,
@@ -81,10 +82,10 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 impl Home {
     pub fn new(console: &Console, fake_hour: Option<f32>, text: &mut Text) -> Home {
-        let mut item = |title: &str, sub: String, ph: Placeholder, act: Act| Item {
+        let item = |title: &str, sub: String, ph: Placeholder, act: Act| Item {
             title: title.into(),
             sub,
-            art: art::placeholder(ph, text),
+            art: art::placeholder(ph),
             act,
             y: 0.0,
             f: 0.0,
@@ -193,7 +194,8 @@ impl Home {
             })
             .collect();
         let cat = 2;
-        let tint = cats[cat].items[0].art.tint.map(|v| v as f32);
+        let tint = cats[cat].items[0].art.tint.unwrap_or([0; 3]).map(|v| v as f32);
+        let tint_amount = if cats[cat].items[0].art.tint.is_some() { 1.0 } else { 0.0 };
         let mut home = Home {
             cats: Vec::new(),
             cat,
@@ -201,6 +203,7 @@ impl Home {
             time: 0.0,
             fade_in: 0.0,
             tint,
+            tint_amount,
             panel: None,
             toast: None,
             fake_hour,
@@ -340,10 +343,13 @@ impl Home {
             }
         }
         let c = &self.cats[self.cat];
-        let target = c.items[c.sel].art.tint;
         let kt = 1.0 - (-dt * 4.0).exp();
-        for j in 0..3 {
-            self.tint[j] = lerp(self.tint[j], target[j] as f32, kt);
+        let target = c.items[c.sel].art.tint;
+        self.tint_amount = lerp(self.tint_amount, if target.is_some() { 1.0 } else { 0.0 }, kt);
+        if let Some(target) = target {
+            for j in 0..3 {
+                self.tint[j] = lerp(self.tint[j], target[j] as f32, kt);
+            }
         }
     }
 
@@ -404,7 +410,7 @@ impl Home {
 
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text) {
         let tint = self.tint.map(|v| v.round() as u8);
-        background(pix, self.hour(), self.time, Some(tint));
+        background(pix, self.hour(), self.time, Some((tint, self.tint_amount)));
         self.draw_bar(pix, text);
         self.draw_items(pix, text);
         self.draw_status(pix, text);
@@ -541,13 +547,13 @@ pub fn sky(hour: f32) -> ([u8; 3], [u8; 3]) {
     (mix(t0, t1), mix(b0, b1))
 }
 
-pub fn background(pix: &mut Pixmap, hour: f32, t: f32, tint: Option<[u8; 3]>) {
+pub fn background(pix: &mut Pixmap, hour: f32, t: f32, tint: Option<([u8; 3], f32)>) {
     let (mut top, mut bottom) = sky(hour);
-    if let Some(tc) = tint {
+    if let Some((tc, amount)) = tint {
         // Lean the sky towards the focused art's colour.
         for j in 0..3 {
-            top[j] = lerp(top[j] as f32, tc[j] as f32, 0.30).round() as u8;
-            bottom[j] = lerp(bottom[j] as f32, tc[j] as f32 * 0.6, 0.22).round() as u8;
+            top[j] = lerp(top[j] as f32, tc[j] as f32, 0.30 * amount).round() as u8;
+            bottom[j] = lerp(bottom[j] as f32, tc[j] as f32 * 0.6, 0.22 * amount).round() as u8;
         }
     }
     let c = |v: [u8; 3]| tiny_skia::Color::from_rgba8(v[0], v[1], v[2], 255);

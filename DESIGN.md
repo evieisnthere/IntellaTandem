@@ -218,10 +218,10 @@ The app should feel like owning the console, not running an emulator.
 
 ### Horizon home screen
 
-- **Layout:** a horizontal bar of category names (System, Music, Games, Store), text only: the focused one large and bright, the others small and dim. Under the focused category, a vertical list of art tiles; items scrolled past move above the bar.
-- **Tiles:** rounded corners, shaped by content: games as portrait box art (DVD case proportions), albums as square covers, store/system items as wide banners. The focused tile is large with a fine white outline; title and subtitle sit to its right.
+- **Layout:** a horizontal bar of category names (System, Music, Games, Store), text only: the focused one large and bright, the others small and dim. Under the focused category, a vertical list of items; items scrolled past move above the bar.
+- **Items:** soft-glow minimalism. System items are white line-art icons (disc, controller, Intella Key, shopping bag with the Tandem mark, hi-fi knob, the console's front); the focused one is larger with a soft white bloom, the rest plain and dimmer. Real content (a game disc's box art, a CD's cover from the online lookup) is a rounded square tile with a fine white outline when focused. Title and subtitle sit to the right.
 - **Art sources:** games ship their own box art and background on the disc or in the store package; audio CDs are identified by their track layout and looked up online (only with network hardware, over the simulated connection); everything else has a designed hi-fi illustration (empty disc case, silver CD, the console's front panel, faders, modem lights).
-- **Background:** the time-of-day gradient with a slow light ribbon, tinted towards the focused tile's dominant colour.
+- **Background:** the time-of-day gradient with a slow light ribbon, tinted towards the focused art's dominant colour (icons leave it untinted).
 - **Sound:** synth notes in D major on navigation (higher, softer ticks within a list; a low thud at the ends or when something is unavailable).
 - **Input:** keyboard, mouse (wheel scrolls, click selects then opens, right click goes back; the cursor hides when idle) and any gamepad, including a PS5 DualSense over Bluetooth (Cross = I, Circle = II).
 

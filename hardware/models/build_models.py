@@ -748,4 +748,5 @@ def main():
     show(colls, colls)
 
 
-main()
+if __name__ == "__main__":
+    main()

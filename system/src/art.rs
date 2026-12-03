@@ -1,61 +1,61 @@
-//! Tile artwork for the home screen.
+//! Item artwork for the home screen.
 //!
 //! Real content brings its own art (a game disc's box art, a CD's cover from
-//! the online lookup). Everything else gets a designed illustration, drawn
-//! here in the console's hi-fi style: graphite, brushed aluminium, thin silver
-//! line work, small caps.
+//! the online lookup) and is shown as a rounded square tile. Everything else
+//! is a white line-art icon that glows softly when focused, in the manner of
+//! 2006 console menus.
 
 use tiny_skia::{
-    Color, FilterQuality, GradientStop, LinearGradient, Paint, Pattern, Pixmap, Point, RadialGradient,
-    Rect, SpreadMode, Transform,
+    FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pattern, Pixmap, SpreadMode, Stroke,
+    StrokeDash, Transform,
 };
 
-use crate::gfx::{self, fill_rounded, line, rounded_rect, stroke_path, Align, Rgba, Text, Weight};
+use crate::gfx::{self, rounded_rect, stroke_path, Rgba};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// Game box art (DVD case proportions).
-    Portrait,
-    /// Album cover.
-    Square,
-    /// Banners for store, system and everything else.
-    Wide,
+    /// Box or album art, shown as a rounded square tile.
+    Tile,
+    /// A line-art icon with no tile behind it.
+    Icon,
 }
 
 impl Shape {
     /// Size when focused, in framebuffer pixels.
     pub fn focused(self) -> (f32, f32) {
         match self {
-            Shape::Portrait => (100.0, 140.0),
-            Shape::Square => (112.0, 112.0),
-            Shape::Wide => (176.0, 99.0),
+            Shape::Tile => (120.0, 120.0),
+            Shape::Icon => (92.0, 92.0),
         }
     }
     /// Size when not focused.
     pub fn resting(self) -> (f32, f32) {
         match self {
-            Shape::Portrait => (46.0, 64.0),
-            Shape::Square => (56.0, 56.0),
-            Shape::Wide => (92.0, 52.0),
+            Shape::Tile => (56.0, 56.0),
+            Shape::Icon => (52.0, 52.0),
         }
     }
     /// Resolution the art is drawn at (2x the focused size).
-    fn canvas(self) -> (u32, u32) {
-        let (w, h) = self.focused();
-        ((w * 2.0) as u32, (h * 2.0) as u32)
+    fn canvas(self) -> u32 {
+        (self.focused().0 * 2.0) as u32
     }
 }
 
 pub struct Art {
     pub shape: Shape,
     pub pixmap: Pixmap,
-    /// Dominant colour, used to tint the background when focused.
-    pub tint: [u8; 3],
+    /// Blurred copy of an icon, drawn behind it as a glow when focused.
+    pub glow: Option<Pixmap>,
+    /// Dominant colour of real art; the background leans towards it.
+    pub tint: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Placeholder {
     NoDisc,
+    NoDrive,
+    Busy,
+    DataDisc,
     InstalledGames,
     SavedData,
     EmptyCd,
@@ -69,355 +69,347 @@ pub enum Placeholder {
     Creator,
 }
 
-impl Placeholder {
-    pub fn shape(self) -> Shape {
-        match self {
-            Placeholder::NoDisc => Shape::Portrait,
-            Placeholder::EmptyCd | Placeholder::MusicLibrary => Shape::Square,
-            _ => Shape::Wide,
+// --------------------------------------------------------------------------
+// A pen working in icon units: (-1, -1) top left to (1, 1) bottom right
+// --------------------------------------------------------------------------
+
+struct Pen {
+    c: f32,
+    u: f32,
+    lines: PathBuilder,
+    dashed: PathBuilder,
+    fills: PathBuilder,
+}
+
+impl Pen {
+    fn new(canvas: f32) -> Pen {
+        Pen {
+            c: canvas / 2.0,
+            // the glyph spans 64% of the canvas; the rest is room for the glow
+            u: canvas * 0.32,
+            lines: PathBuilder::new(),
+            dashed: PathBuilder::new(),
+            fills: PathBuilder::new(),
+        }
+    }
+    fn p(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.c + x * self.u, self.c + y * self.u)
+    }
+    fn m(&mut self, x: f32, y: f32) {
+        let (x, y) = self.p(x, y);
+        self.lines.move_to(x, y);
+    }
+    fn l(&mut self, x: f32, y: f32) {
+        let (x, y) = self.p(x, y);
+        self.lines.line_to(x, y);
+    }
+    fn cu(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let ((x1, y1), (x2, y2), (x, y)) = (self.p(x1, y1), self.p(x2, y2), self.p(x, y));
+        self.lines.cubic_to(x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        self.lines.close();
+    }
+    fn seg(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.m(x0, y0);
+        self.l(x1, y1);
+    }
+    fn circle(&mut self, x: f32, y: f32, r: f32) {
+        let (x, y) = self.p(x, y);
+        self.lines.push_circle(x, y, r * self.u);
+    }
+    fn dashed_circle(&mut self, x: f32, y: f32, r: f32) {
+        let (x, y) = self.p(x, y);
+        self.dashed.push_circle(x, y, r * self.u);
+    }
+    fn dot(&mut self, x: f32, y: f32, r: f32) {
+        let (x, y) = self.p(x, y);
+        self.fills.push_circle(x, y, r * self.u);
+    }
+    /// Arc of radius r around (x, y), angles in degrees, 0 = right, clockwise.
+    fn arc(&mut self, x: f32, y: f32, r: f32, a0: f32, a1: f32) {
+        let n = ((a1 - a0).abs() / 6.0).ceil().max(2.0) as usize;
+        for i in 0..=n {
+            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+            let (px, py) = (x + r * a.cos(), y + r * a.sin());
+            if i == 0 { self.m(px, py) } else { self.l(px, py) }
+        }
+    }
+    fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, dashed: bool) {
+        let (px, py) = self.p(x, y);
+        if let Some(path) = rounded_rect(px, py, w * self.u, h * self.u, r * self.u) {
+            let pb = if dashed { &mut self.dashed } else { &mut self.lines };
+            pb.push_path(&path);
+        }
+    }
+    fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let (px, py) = self.p(x, y);
+        if let Some(r) = tiny_skia::Rect::from_xywh(px, py, w * self.u, h * self.u) {
+            self.fills.push_rect(r);
+        }
+    }
+    fn finish(self, pix: &mut Pixmap) {
+        let width = self.u * 0.105;
+        let white = gfx::paint(Rgba::WHITE);
+        let stroke = |dash: Option<StrokeDash>| Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            dash,
+            ..Default::default()
+        };
+        let draw = |pix: &mut Pixmap, p: Option<Path>, s: Stroke| {
+            if let Some(p) = p {
+                pix.stroke_path(&p, &white, &s, Transform::identity(), None);
+            }
+        };
+        draw(pix, self.lines.finish(), stroke(None));
+        draw(pix, self.dashed.finish(), stroke(StrokeDash::new(vec![width * 1.6, width * 1.6], 0.0)));
+        if let Some(p) = self.fills.finish() {
+            pix.fill_path(&p, &white, tiny_skia::FillRule::Winding, Transform::identity(), None);
         }
     }
 }
 
 // --------------------------------------------------------------------------
-// Drawing helpers
+// The icons
 // --------------------------------------------------------------------------
 
-fn rgb(c: [u8; 3]) -> Color {
-    Color::from_rgba8(c[0], c[1], c[2], 255)
-}
-
-fn vgradient(pix: &mut Pixmap, top: [u8; 3], bottom: [u8; 3]) {
-    let (w, h) = (pix.width() as f32, pix.height() as f32);
-    if let Some(shader) = LinearGradient::new(
-        Point::from_xy(0.0, 0.0),
-        Point::from_xy(w * 0.25, h),
-        vec![GradientStop::new(0.0, rgb(top)), GradientStop::new(1.0, rgb(bottom))],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let paint = Paint { shader, ..Default::default() };
-        pix.fill_rect(Rect::from_xywh(0.0, 0.0, w, h).unwrap(), &paint, Transform::identity(), None);
+fn disc(p: &mut Pen, hub: bool, sheen: bool) {
+    p.circle(0.0, 0.0, 0.95);
+    if hub {
+        p.circle(0.0, 0.0, 0.24);
+    }
+    if sheen {
+        p.arc(0.0, 0.0, 0.64, -75.0, -25.0);
     }
 }
 
-/// Fine horizontal streaks, like brushed aluminium.
-fn brushed(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, seed: u32) {
-    let mut s = seed;
-    let mut yy = y;
-    while yy < y + h {
-        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let a = 4 + (s >> 27) as u8;
-        line(pix, x, yy, x + w, yy, Rgba(255, 255, 255, a), 0.8);
-        yy += 1.6;
-    }
-}
-
-fn aluminium_panel(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    if let Some(p) = rounded_rect(x, y, w, h, r) {
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x, y + h),
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(206, 210, 216, 255)),
-                GradientStop::new(0.5, Color::from_rgba8(168, 172, 179, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(138, 142, 149, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Default::default() };
-            pix.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-        }
-    }
-    brushed(pix, x + 2.0, y + 2.0, w - 4.0, h - 4.0, (x + y) as u32);
-}
-
-fn caption(pix: &mut Pixmap, text: &mut Text, s: &str, x: f32, y: f32, size: f32, c: Rgba) {
-    // Small caps feel: uppercase with generous tracking.
-    let mut cx = x;
-    for ch in s.chars() {
-        let st = ch.to_string();
-        let w = text.draw(pix, Weight::Medium, &st, size, cx, y, c, Align::Left);
-        cx += w + size * 0.22;
-    }
-}
-
-fn caption_width(text: &mut Text, s: &str, size: f32) -> f32 {
-    s.chars().map(|ch| text.measure(Weight::Medium, &ch.to_string(), size) + size * 0.22).sum::<f32>() - size * 0.22
-}
-
-fn caption_centered(pix: &mut Pixmap, text: &mut Text, s: &str, cx: f32, y: f32, size: f32, c: Rgba) {
-    let w = caption_width(text, s, size);
-    caption(pix, text, s, cx - w / 2.0, y, size, c);
-}
-
-fn disc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, shine: f32) {
-    // Silver CD/DVD with a faint iridescent sheen.
-    if let Some(p) = gfx::circle(cx, cy, r) {
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(cx - r * 0.3, cy - r * 0.35),
-            Point::from_xy(cx, cy),
-            r * 1.2,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(236, 238, 242, 255)),
-                GradientStop::new(0.55, Color::from_rgba8(176, 182, 192, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(120, 126, 138, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Default::default() };
-            pix.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-        }
-    }
-    let sheen = [
-        Rgba(120, 170, 255, 60),
-        Rgba(170, 120, 255, 50),
-        Rgba(255, 150, 190, 45),
-        Rgba(255, 220, 140, 45),
-        Rgba(140, 230, 200, 45),
-    ];
-    for (i, c) in sheen.iter().enumerate() {
-        let rr = r * (0.42 + i as f32 * 0.11);
-        if let Some(p) = gfx::circle(cx, cy, rr) {
-            stroke_path(pix, &p, c.alpha(shine), r * 0.05);
-        }
-    }
-    for k in 0..14 {
-        if let Some(p) = gfx::circle(cx, cy, r * (0.36 + k as f32 * 0.046)) {
-            stroke_path(pix, &p, Rgba(255, 255, 255, 14), 0.7);
-        }
-    }
-    if let Some(p) = gfx::circle(cx, cy, r * 0.32) {
-        gfx::fill_path(pix, &p, Rgba(210, 214, 220, 255));
-    }
-    if let Some(p) = gfx::circle(cx, cy, r * 0.11) {
-        gfx::fill_path(pix, &p, Rgba(18, 20, 24, 255));
-    }
-    // highlight sweep
-    line(pix, cx - r * 0.75, cy - r * 0.15, cx - r * 0.2, cy - r * 0.72, Rgba(255, 255, 255, 70), r * 0.08);
-}
-
-fn led(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, on: Option<Rgba>) {
-    if let Some(c) = on {
-        if let Some(p) = gfx::circle(cx, cy, r * 2.4) {
-            gfx::fill_path(pix, &p, c.alpha(0.18));
-        }
-    }
-    if let Some(p) = gfx::circle(cx, cy, r) {
-        gfx::fill_path(pix, &p, on.unwrap_or(Rgba(40, 44, 50, 255)));
-    }
-}
-
-// --------------------------------------------------------------------------
-// The illustrations
-// --------------------------------------------------------------------------
-
-pub fn placeholder(which: Placeholder, text: &mut Text) -> Art {
-    let shape = which.shape();
-    let (w, h) = shape.canvas();
-    let mut pix = Pixmap::new(w, h).expect("art pixmap");
-    let (wf, hf) = (w as f32, h as f32);
-    let silver = Rgba(214, 220, 228, 255);
-    let dim = Rgba(150, 158, 170, 255);
-    let tint;
-
+fn draw_icon(which: Placeholder, p: &mut Pen) {
     match which {
         Placeholder::NoDisc => {
-            // An empty game case: graphite, aluminium header band, disc outline.
-            vgradient(&mut pix, [44, 47, 54], [18, 20, 24]);
-            aluminium_panel(&mut pix, 0.0, 0.0, wf, 46.0, 0.0);
-            caption(&mut pix, text, "BAY A", 16.0, 30.0, 15.0, Rgba(40, 44, 50, 255));
-            line(&mut pix, 0.0, 46.0, wf, 46.0, Rgba(0, 0, 0, 120), 2.0);
-            let (cx, cy, r) = (wf / 2.0, hf * 0.55, wf * 0.36);
-            for k in 0..6 {
-                if let Some(p) = gfx::circle(cx, cy, r * (0.4 + k as f32 * 0.12)) {
-                    stroke_path(&mut pix, &p, Rgba(255, 255, 255, 10 + k * 3), 1.0);
-                }
-            }
-            if let Some(p) = gfx::circle(cx, cy, r) {
-                stroke_path(&mut pix, &p, silver.alpha(0.55), 2.0);
-            }
-            if let Some(p) = gfx::circle(cx, cy, r * 0.2) {
-                stroke_path(&mut pix, &p, silver.alpha(0.55), 2.0);
-            }
-            caption_centered(&mut pix, text, "NO DISC", cx, hf - 24.0, 13.0, dim);
-            tint = [60, 66, 80];
+            p.dashed_circle(0.0, 0.0, 0.95);
+            p.circle(0.0, 0.0, 0.24);
+        }
+        Placeholder::NoDrive => {
+            p.dashed_circle(0.0, 0.0, 0.95);
+            p.seg(-0.62, 0.62, 0.62, -0.62);
+        }
+        Placeholder::Busy => {
+            disc(p, true, false);
+            p.arc(0.0, 0.0, 0.64, -80.0, -10.0);
+            p.arc(0.0, 0.0, 0.64, 100.0, 170.0);
+        }
+        Placeholder::DataDisc => disc(p, true, true),
+        Placeholder::EmptyCd => {
+            disc(p, false, true);
+            // play
+            p.m(-0.2, -0.32);
+            p.l(0.34, 0.0);
+            p.l(-0.2, 0.32);
+            p.close();
         }
         Placeholder::InstalledGames => {
-            // A shelf of game spines.
-            vgradient(&mut pix, [36, 40, 48], [14, 16, 20]);
-            let shades = [[64, 70, 82], [46, 52, 62], [82, 88, 100], [54, 60, 72], [70, 64, 84], [48, 56, 66]];
-            for (i, s) in shades.iter().enumerate() {
-                let x = 34.0 + i as f32 * 30.0;
-                let hh = 118.0 + (i % 3) as f32 * 8.0;
-                fill_rounded(&mut pix, x, hf - 30.0 - hh, 24.0, hh, 2.5, Rgba(s[0], s[1], s[2], 255));
-                line(&mut pix, x + 5.0, hf - 22.0 - hh + 12.0, x + 19.0, hf - 22.0 - hh + 12.0, silver.alpha(0.5), 1.5);
-                line(&mut pix, x + 12.0, hf - 40.0 - hh * 0.55, x + 12.0, hf - 50.0, Rgba(255, 255, 255, 30), 1.0);
+            // The Tandem controller: flat top, angled grips.
+            p.m(-0.58, -0.42);
+            p.l(0.58, -0.42);
+            p.cu(0.86, -0.42, 0.98, -0.12, 0.98, 0.24);
+            p.cu(0.98, 0.56, 0.8, 0.64, 0.68, 0.5);
+            p.l(0.44, 0.22);
+            p.l(-0.44, 0.22);
+            p.l(-0.68, 0.5);
+            p.cu(-0.8, 0.64, -0.98, 0.56, -0.98, 0.24);
+            p.cu(-0.98, -0.12, -0.86, -0.42, -0.58, -0.42);
+            p.close();
+            p.seg(-0.66, -0.08, -0.34, -0.08);
+            p.seg(-0.5, -0.24, -0.5, 0.08);
+            for (dx, dy) in [(0.0, -0.15), (0.15, 0.0), (0.0, 0.15), (-0.15, 0.0)] {
+                p.dot(0.5 + dx, -0.08 + dy, 0.065);
             }
-            fill_rounded(&mut pix, 20.0, hf - 30.0, wf - 40.0, 6.0, 2.0, Rgba(150, 156, 166, 255));
-            let cw = caption_width(text, "INSTALLED", 14.0);
-            caption(&mut pix, text, "INSTALLED", wf - 26.0 - cw, 40.0, 14.0, dim);
-            tint = [64, 72, 92];
         }
         Placeholder::SavedData => {
-            // An Intella Key save stick beside a block meter.
-            vgradient(&mut pix, [38, 42, 50], [16, 18, 22]);
-            aluminium_panel(&mut pix, 30.0, 70.0, 150.0, 46.0, 10.0);
-            fill_rounded(&mut pix, 180.0, 80.0, 34.0, 26.0, 3.0, Rgba(196, 200, 206, 255));
-            fill_rounded(&mut pix, 188.0, 86.0, 6.0, 6.0, 1.0, Rgba(40, 44, 50, 255));
-            fill_rounded(&mut pix, 200.0, 86.0, 6.0, 6.0, 1.0, Rgba(40, 44, 50, 255));
-            caption(&mut pix, text, "INTELLA KEY", 46.0, 99.0, 11.0, Rgba(50, 54, 60, 255));
-            for i in 0..16 {
-                let x = 32.0 + i as f32 * 16.5;
-                fill_rounded(&mut pix, x, 146.0, 12.0, 12.0, 2.0, Rgba(255, 255, 255, 22));
-            }
-            caption(&mut pix, text, "16 MB FLASH", 32.0, 46.0, 13.0, dim);
-            tint = [58, 66, 82];
-        }
-        Placeholder::EmptyCd => {
-            vgradient(&mut pix, [30, 32, 40], [12, 13, 16]);
-            disc(&mut pix, wf / 2.0, hf / 2.0 - 6.0, wf * 0.36, 0.9);
-            caption_centered(&mut pix, text, "AUDIO CD", wf / 2.0, hf - 16.0, 12.0, dim);
-            tint = [70, 72, 96];
+            // The Intella Key.
+            p.rrect(-0.92, -0.3, 1.36, 0.6, 0.16, false);
+            p.rrect(0.44, -0.2, 0.46, 0.4, 0.03, false);
+            p.fill_rect(0.6, -0.1, 0.1, 0.07);
+            p.fill_rect(0.6, 0.03, 0.1, 0.07);
+            p.dot(-0.62, 0.0, 0.07);
         }
         Placeholder::MusicLibrary => {
-            // A loose stack of album covers.
-            vgradient(&mut pix, [34, 34, 44], [12, 12, 16]);
-            let covers = [
-                ([92, 60, 70], [40, 26, 34], -10.0, 30.0, 26.0),
-                ([52, 84, 96], [20, 36, 46], 6.0, 62.0, 44.0),
-                ([120, 104, 70], [56, 44, 26], -2.0, 100.0, 70.0),
-            ];
-            for (top, bottom, rot, x, y) in covers {
-                let mut cover = Pixmap::new(120, 120).unwrap();
-                vgradient(&mut cover, top, bottom);
-                if let Some(p) = gfx::circle(84.0, 40.0, 22.0) {
-                    gfx::fill_path(&mut cover, &p, Rgba(255, 255, 255, 30));
-                }
-                let t = Transform::from_rotate_at(rot, 60.0, 60.0).post_translate(x - 30.0, y - 30.0);
-                let pat = Pattern::new(cover.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, t);
-                if let Some(p) = rounded_rect(0.0, 0.0, 120.0, 120.0, 6.0).and_then(|p| p.transform(t)) {
-                    let shadow = Transform::from_translate(4.0, 6.0);
-                    if let Some(sp) = p.clone().transform(shadow) {
-                        gfx::fill_path(&mut pix, &sp, Rgba(0, 0, 0, 90));
-                    }
-                    let paint = Paint { shader: pat, anti_alias: true, ..Default::default() };
-                    pix.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-                }
+            p.dot(-0.46, 0.56, 0.2);
+            p.dot(0.5, 0.42, 0.2);
+            p.seg(-0.28, 0.54, -0.28, -0.5);
+            p.seg(0.68, 0.4, 0.68, -0.64);
+            let pts = [p.p(-0.3, -0.62), p.p(0.7, -0.78), p.p(0.7, -0.6), p.p(-0.3, -0.44)];
+            p.fills.move_to(pts[0].0, pts[0].1);
+            for q in &pts[1..] {
+                p.fills.line_to(q.0, q.1);
             }
-            tint = [80, 70, 90];
+            p.fills.close();
         }
         Placeholder::Store => {
-            // The store banner: deep blue to violet, light streaks, wordmark.
-            vgradient(&mut pix, [26, 56, 120], [44, 24, 84]);
-            for i in 0..7 {
-                let x = -40.0 + i as f32 * 62.0;
-                line(&mut pix, x, hf + 10.0, x + 150.0, -10.0, Rgba(255, 255, 255, 10 + (i % 3) * 6), 18.0);
-            }
-            text.draw(&mut pix, Weight::SemiBold, "intella", 40.0, 30.0, 104.0, Rgba::WHITE, Align::Left);
-            caption(&mut pix, text, "STORE", 32.0, 136.0, 18.0, Rgba(200, 214, 255, 255));
-            tint = [40, 60, 130];
+            // A shopping bag carrying the Tandem mark.
+            p.m(-0.72, -0.3);
+            p.l(0.72, -0.3);
+            p.l(0.82, 0.88);
+            p.l(-0.82, 0.88);
+            p.close();
+            p.m(-0.32, -0.3);
+            p.cu(-0.32, -0.98, 0.32, -0.98, 0.32, -0.3);
+            p.rrect(-0.27, 0.06, 0.18, 0.56, 0.04, false);
+            p.rrect(0.09, 0.06, 0.18, 0.56, 0.04, false);
         }
         Placeholder::Downloads => {
-            // A VFD-style transfer readout.
-            vgradient(&mut pix, [26, 28, 34], [10, 11, 14]);
-            fill_rounded(&mut pix, 24.0, 52.0, wf - 48.0, 76.0, 6.0, Rgba(4, 6, 8, 255));
-            for i in 0..24 {
-                let x = 36.0 + i as f32 * 10.6;
-                fill_rounded(&mut pix, x, 96.0, 7.0, 18.0, 1.0, Rgba(150, 230, 225, 26));
-            }
-            text.draw(&mut pix, Weight::Regular, "IDLE", 15.0, 36.0, 82.0, Rgba(150, 230, 225, 200), Align::Left);
-            text.draw(&mut pix, Weight::Regular, "0.0 KB/s", 15.0, wf - 36.0, 82.0, Rgba(150, 230, 225, 120), Align::Right);
-            caption(&mut pix, text, "DOWNLOADS", 24.0, 34.0, 12.0, dim);
-            tint = [40, 60, 66];
+            p.seg(0.0, -0.9, 0.0, 0.3);
+            p.m(-0.38, -0.08);
+            p.l(0.0, 0.3);
+            p.l(0.38, -0.08);
+            p.m(-0.86, 0.3);
+            p.l(-0.86, 0.82);
+            p.l(0.86, 0.82);
+            p.l(0.86, 0.3);
         }
         Placeholder::Network { online } => {
-            // Modem front panel lights.
-            vgradient(&mut pix, [36, 40, 48], [14, 16, 20]);
-            aluminium_panel(&mut pix, 20.0, 56.0, wf - 40.0, 64.0, 6.0);
-            let labels = ["PWR", "LINK", "ACT", "LINE"];
-            for (i, l) in labels.iter().enumerate() {
-                let x = 52.0 + i as f32 * 72.0;
-                let on = match (i, online) {
-                    (0, true) => Some(Rgba(90, 230, 120, 255)),
-                    _ => None,
-                };
-                led(&mut pix, x, 78.0, 5.0, on);
-                caption_centered(&mut pix, text, l, x, 106.0, 10.0, Rgba(50, 54, 60, 255));
+            p.circle(0.0, 0.0, 0.92);
+            p.m(0.0, -0.92);
+            p.cu(-0.55, -0.6, -0.55, 0.6, 0.0, 0.92);
+            p.cu(0.55, 0.6, 0.55, -0.6, 0.0, -0.92);
+            p.seg(-0.92, 0.0, 0.92, 0.0);
+            p.m(-0.78, -0.48);
+            p.cu(-0.3, -0.36, 0.3, -0.36, 0.78, -0.48);
+            p.m(-0.78, 0.48);
+            p.cu(-0.3, 0.36, 0.3, 0.36, 0.78, 0.48);
+            if !online {
+                p.seg(-0.95, 0.95, 0.95, -0.95);
             }
-            caption(&mut pix, text, if online { "NOT CONNECTED" } else { "NO NETWORK HARDWARE" }, 22.0, 156.0, 11.0, dim);
-            tint = [50, 62, 74];
         }
         Placeholder::Settings => {
-            // A bank of faders.
-            vgradient(&mut pix, [38, 42, 50], [14, 16, 20]);
-            let pos = [0.35, 0.62, 0.48, 0.7, 0.3, 0.55, 0.42];
-            for (i, p) in pos.iter().enumerate() {
-                let x = 46.0 + i as f32 * 38.0;
-                fill_rounded(&mut pix, x - 2.0, 30.0, 4.0, 120.0, 2.0, Rgba(0, 0, 0, 160));
-                let y = 30.0 + 120.0 * (1.0 - p);
-                aluminium_panel(&mut pix, x - 12.0, y - 7.0, 24.0, 14.0, 2.5);
-                line(&mut pix, x - 8.0, y, x + 8.0, y, Rgba(40, 44, 50, 255), 1.5);
+            // A hi-fi control knob with a scale.
+            p.circle(0.0, 0.0, 0.6);
+            let a = (-130.0f32).to_radians();
+            p.seg(0.22 * a.cos(), 0.22 * a.sin(), 0.46 * a.cos(), 0.46 * a.sin());
+            for i in 0..11 {
+                let t = (-225.0 + i as f32 * 27.0).to_radians();
+                let (r0, r1) = (0.78, if i % 5 == 0 { 0.98 } else { 0.9 });
+                p.seg(r0 * t.cos(), r0 * t.sin(), r1 * t.cos(), r1 * t.sin());
             }
-            caption(&mut pix, text, "SETTINGS", 24.0, hf - 12.0, 11.0, dim);
-            tint = [56, 62, 76];
         }
         Placeholder::BayB { fitted } => {
-            // The module bay as seen on the fascia.
-            vgradient(&mut pix, [40, 44, 52], [16, 18, 22]);
-            aluminium_panel(&mut pix, 14.0, 34.0, wf - 28.0, 112.0, 4.0);
-            fill_rounded(&mut pix, 34.0, 62.0, wf - 68.0, 56.0, 3.0, Rgba(28, 30, 36, 255));
-            fill_rounded(&mut pix, wf / 2.0 - 40.0, 86.0, 80.0, 8.0, 2.0, Rgba(6, 6, 8, 255));
-            text.draw(&mut pix, Weight::Medium, "B", 26.0, 48.0, 102.0, Rgba(200, 204, 210, 255), Align::Left);
-            caption(&mut pix, text, if fitted { "MODULE FITTED" } else { "MODULE BAY · EMPTY" }, 24.0, hf - 14.0, 11.0, dim);
-            tint = [60, 64, 74];
+            if fitted {
+                p.rrect(-0.92, -0.48, 1.84, 0.96, 0.12, false);
+                p.seg(-0.6, 0.0, 0.3, 0.0);
+                p.dot(0.62, 0.0, 0.08);
+            } else {
+                p.rrect(-0.92, -0.48, 1.84, 0.96, 0.12, true);
+                p.seg(-0.24, 0.0, 0.24, 0.0);
+                p.seg(0.0, -0.24, 0.0, 0.24);
+            }
         }
         Placeholder::SystemInfo => {
-            // The Tandem's front panel.
-            vgradient(&mut pix, [44, 48, 58], [16, 18, 22]);
-            aluminium_panel(&mut pix, 10.0, 46.0, wf - 20.0, 92.0, 4.0);
-            for x in [26.0, wf / 2.0 + 6.0] {
-                fill_rounded(&mut pix, x, 58.0, wf / 2.0 - 32.0, 26.0, 2.0, Rgba(10, 10, 12, 255));
-            }
-            text.draw(&mut pix, Weight::Medium, "A", 13.0, 34.0, 76.0, silver, Align::Left);
-            text.draw(&mut pix, Weight::Medium, "B", 13.0, wf / 2.0 + 14.0, 76.0, silver, Align::Left);
-            fill_rounded(&mut pix, wf / 2.0 - 52.0, 104.0, 104.0, 20.0, 2.0, Rgba(6, 8, 10, 255));
-            text.draw(&mut pix, Weight::Regular, "TANDEM", 11.0, wf / 2.0, 118.5, Rgba(150, 240, 232, 255), Align::Center);
+            // The console from the front: two bays over the port row.
+            p.rrect(-0.98, -0.36, 1.96, 0.72, 0.08, false);
+            p.seg(-0.78, -0.12, -0.12, -0.12);
+            p.seg(0.12, -0.12, 0.78, -0.12);
             for i in 0..4 {
-                fill_rounded(&mut pix, 26.0 + i as f32 * 16.0, 108.0, 11.0, 8.0, 1.0, Rgba(30, 32, 36, 255));
+                p.fill_rect(-0.78 + i as f32 * 0.16, 0.1, 0.1, 0.08);
             }
-            led(&mut pix, wf - 36.0, 114.0, 5.0, Some(Rgba(90, 230, 120, 255)));
-            tint = [64, 70, 86];
+            p.dot(0.7, 0.14, 0.07);
+            p.seg(-0.8, 0.36, -0.8, 0.46);
+            p.seg(0.8, 0.36, 0.8, 0.46);
         }
         Placeholder::Creator => {
-            // Code on a dark screen.
-            vgradient(&mut pix, [22, 24, 30], [8, 9, 12]);
-            let lines = [(0.0, 0.7), (1.0, 0.5), (1.0, 0.8), (2.0, 0.45), (1.0, 0.3), (0.0, 0.2)];
-            for (i, (indent, len)) in lines.iter().enumerate() {
-                let y = 40.0 + i as f32 * 20.0;
-                let x = 28.0 + indent * 20.0;
-                fill_rounded(&mut pix, x, y, (wf - 80.0) * len, 7.0, 3.5, Rgba(170, 180, 196, 70 + (i as u8 % 3) * 30));
-            }
-            fill_rounded(&mut pix, 28.0 + 0.2 * (wf - 80.0) + 6.0, 140.0, 4.0, 14.0, 1.0, Rgba(220, 226, 236, 230));
-            caption(&mut pix, text, "CREATOR MODE", 24.0, hf - 12.0, 11.0, dim);
-            tint = [44, 50, 64];
+            p.m(-0.38, -0.56);
+            p.l(-0.92, 0.0);
+            p.l(-0.38, 0.56);
+            p.m(0.38, -0.56);
+            p.l(0.92, 0.0);
+            p.l(0.38, 0.56);
+            p.seg(0.16, -0.72, -0.16, 0.72);
         }
     }
-    Art { shape, pixmap: pix, tint }
 }
 
-/// Draw art into a rounded tile at (x, y) with size (w, h).
+/// Box blur the alpha channel three times (close to a Gaussian) and return it
+/// as premultiplied white.
+fn glow_of(src: &Pixmap, radius: usize) -> Pixmap {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let mut a: Vec<f32> = src.data().chunks(4).map(|p| p[3] as f32).collect();
+    let mut tmp = vec![0.0; a.len()];
+    let pass = |src: &[f32], dst: &mut [f32], horizontal: bool| {
+        let (n, m) = if horizontal { (h, w) } else { (w, h) };
+        let k = 1.0 / (2 * radius + 1) as f32;
+        for line in 0..n {
+            let idx = |i: usize| if horizontal { line * w + i } else { i * w + line };
+            let mut sum = 0.0;
+            for i in 0..=radius.min(m - 1) {
+                sum += src[idx(i)];
+            }
+            for i in 0..m {
+                dst[idx(i)] = sum * k;
+                if i + radius + 1 < m {
+                    sum += src[idx(i + radius + 1)];
+                }
+                if i >= radius {
+                    sum -= src[idx(i - radius)];
+                }
+            }
+        }
+    };
+    for _ in 0..3 {
+        pass(&a, &mut tmp, true);
+        pass(&tmp, &mut a, false);
+    }
+    let mut out = Pixmap::new(w as u32, h as u32).expect("glow pixmap");
+    for (px, v) in out.data_mut().chunks_mut(4).zip(a) {
+        let v = (v * 2.2).min(255.0) as u8;
+        px.copy_from_slice(&[v, v, v, v]);
+    }
+    out
+}
+
+pub fn placeholder(which: Placeholder) -> Art {
+    let shape = Shape::Icon;
+    let size = shape.canvas();
+    let mut pix = Pixmap::new(size, size).expect("art pixmap");
+    let mut pen = Pen::new(size as f32);
+    draw_icon(which, &mut pen);
+    pen.finish(&mut pix);
+    // a tight halo plus a wide, faint bloom
+    let mut glow = glow_of(&pix, (size / 40) as usize);
+    let wide = glow_of(&pix, (size / 14) as usize);
+    for (g, w) in glow.data_mut().chunks_mut(4).zip(wide.data().chunks(4)) {
+        let v = (g[3] as f32 * 0.7 + w[3] as f32 * 1.1).min(255.0) as u8;
+        g.copy_from_slice(&[v, v, v, v]);
+    }
+    Art { shape, pixmap: pix, glow: Some(glow), tint: None }
+}
+
+fn draw_image(pix: &mut Pixmap, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+    let t = Transform::from_row(w / img.width() as f32, 0.0, 0.0, h / img.height() as f32, x, y);
+    let pat = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, alpha, t);
+    let paint = Paint { shader: pat, anti_alias: true, ..Default::default() };
+    if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+        pix.fill_rect(r, &paint, Transform::identity(), None);
+    }
+}
+
+/// Draw art at (x, y) with size (w, h). `focus` (0..1) brings up an icon's
+/// glow or a tile's outline.
 pub fn draw_tile(pix: &mut Pixmap, art: &Art, x: f32, y: f32, w: f32, h: f32, alpha: f32, focus: f32) {
+    if art.shape == Shape::Icon {
+        if let Some(g) = &art.glow {
+            if focus > 0.01 {
+                draw_image(pix, g, x, y, w, h, (alpha * focus * 0.85).min(1.0));
+            }
+        }
+        draw_image(pix, &art.pixmap, x, y, w, h, alpha);
+        return;
+    }
     let r = 6.0 * (w / art.shape.focused().0).max(0.6);
-    // shadow
     if let Some(p) = rounded_rect(x + 2.0, y + 4.0, w, h, r) {
         gfx::fill_path(pix, &p, Rgba(0, 0, 0, (70.0 * alpha) as u8));
     }
-    let sx = w / art.pixmap.width() as f32;
-    let sy = h / art.pixmap.height() as f32;
-    let t = Transform::from_row(sx, 0.0, 0.0, sy, x, y);
+    let t = Transform::from_row(w / art.pixmap.width() as f32, 0.0, 0.0, h / art.pixmap.height() as f32, x, y);
     let pat = Pattern::new(art.pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, alpha, t);
     if let Some(p) = rounded_rect(x, y, w, h, r) {
         let paint = Paint { shader: pat, anti_alias: true, ..Default::default() };

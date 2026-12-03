@@ -208,6 +208,7 @@ fn capture(dir: &str) {
         (10.6, Some(Confirm), None),
         (11.3, None, Some("07_system_information")),
         (11.5, Some(Back), None),
+        (11.9, None, Some("07b_home_system")),
         (12.0, Some(Click(420, 126)), None),
         (13.2, None, Some("08_home_store_clicked")),
         (13.3, Some(Confirm), None),

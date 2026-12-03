@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Intella Tandem
+Comment=The Intella Tandem games console
+Exec=intella-tandem
+Icon=intella-tandem
+Categories=Game;Emulator;
+Terminal=false
