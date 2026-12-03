@@ -199,6 +199,18 @@ OPEN: LCD refresh rate and greyscale depth, and the SDK interface for drawing to
 - **Dashboard:** launch-era menu, plus the 2006 Horizon home screen and store.
 - **SDK:** headers, shader assembler, disc mastering tool with layout optimiser, and a developer guide covering every quirk in section 3.
 
+### Immersion
+
+The app should feel like owning the console, not running an emulator.
+
+- **Fullscreen "TV".** The app takes over the screen; no window chrome or menus. A hidden key combination opens a host settings overlay, styled so it is clearly not part of the console.
+- **Hardware sounds.** Disc spin-up and seek noise, fan hum, tray motor, Bay B module clunk, modem handshake. Each has its own volume.
+- **Signal look.** The "cable" chosen in settings sets the picture: composite (colour bleed, dot crawl), S-Video, or component (clean, progressive), shown on a simulated CRT with scanlines and overscan. A plain digital output is also available.
+- **Power and first boot.** The app starts in standby with only the power LED lit. Pressing power plays the boot sequence. The first run walks through setup: language, TV type and aspect ratio, date and time.
+- **Imperfect media.** Scratched or dirty discs cause read retries and slowdowns, and occasionally a "disc unreadable" error.
+- **Controller LCD.** Shown as a screen-corner overlay, in a separate window (for a second monitor), or off. Later, a real small USB screen could be supported.
+- **Clock and firmware.** The console uses the real date. The firmware version (2003 launch, 2004, 2006 Horizon) is chosen in settings, and each one unlocks its own features.
+
 ### Real console later
 
 The design is kept buildable: a real Tandem would be a small x86 board running
