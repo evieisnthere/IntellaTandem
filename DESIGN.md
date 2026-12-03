@@ -208,7 +208,7 @@ The app should feel like owning the console, not running an emulator.
 - **Signal look.** The "cable" chosen in settings sets the picture: composite (colour bleed, dot crawl), S-Video, or component (clean, progressive), shown on a simulated CRT with scanlines and overscan. A plain digital output is also available.
 - **Power on and boot.** Launching the app is pressing the power button. The boot sequence always plays in full (it cannot be skipped) and takes about 4–6 seconds:
   1. Black screen, then the "whoosh" sound.
-  2. The **intella** wordmark fades in with **TANDEM** beneath it, glowing soft cyan like the console's front display. Minimal, hi-fi styling.
+  2. The **intella** wordmark fades in with **TANDEM** beneath it: soft white glow, silver TANDEM, and the double "ll" (the two bays) in blue. Minimal, hi-fi styling. Assets in `branding/`; the sound is `branding/boot_chord.wav` (swell, then a D major 9 synth chord at 0.75 s, which is when the logo starts to fade in).
   3. The home screen.
 - **First boot.** On the very first run only, setup screens (language, TV type and aspect ratio, date and time) come between the logo and the home screen.
 - **Disc at boot.** The console always goes to the home screen, even with a disc in Bay A; the disc is shown there as the first item, ready to launch.
