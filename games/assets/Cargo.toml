@@ -1,0 +1,12 @@
+[package]
+name = "assets"
+version = "0.1.0"
+edition = "2021"
+description = "Builds Lumen Prix's disc: track, textures, music and sounds"
+license = "MIT"
+
+[dependencies]
+common = { path = "../common" }
+lumen = { path = "../../sdk/lumen" }
+fontdue = "0.9"
+png = "0.17"

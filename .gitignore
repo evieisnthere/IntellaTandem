@@ -2,3 +2,4 @@
 /dist
 *.AppImage
 __pycache__/
+games/target/

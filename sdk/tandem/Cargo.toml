@@ -1,0 +1,9 @@
+[package]
+name = "tandem"
+version = "0.1.0"
+edition = "2021"
+description = "Intella Tandem game SDK: the console's API for games written in Rust"
+license = "MIT"
+
+[dependencies]
+lumen = { path = "../lumen" }

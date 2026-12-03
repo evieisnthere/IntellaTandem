@@ -53,6 +53,8 @@ pub struct Input {
     pub swap_buttons: bool,
     /// Left stick dead zone, 0..1.
     pub dead_zone: f32,
+    /// Controller buttons held on the keyboard (lumen::pad bits).
+    keys: u32,
 }
 
 impl Input {
@@ -69,14 +71,21 @@ impl Input {
             None
         };
         Input { queue: Vec::new(), gilrs, stick_dir: None, stick_next: None, select_held: false, wheel_acc: 0.0,
-                text_mode: false, swap_buttons: false, dead_zone: 0.2 }
+                text_mode: false, swap_buttons: false, dead_zone: 0.2, keys: 0 }
     }
 
     pub fn key(&mut self, event: &KeyEvent) {
+        let PhysicalKey::Code(code) = event.physical_key else { return };
+        if let Some(bit) = key_button(code) {
+            if event.state == ElementState::Pressed {
+                self.keys |= bit;
+            } else {
+                self.keys &= !bit;
+            }
+        }
         if event.state != ElementState::Pressed {
             return;
         }
-        let PhysicalKey::Code(code) = event.physical_key else { return };
         if self.text_mode {
             let special = match code {
                 KeyCode::Backspace => Some(Action::Erase),
@@ -211,7 +220,99 @@ impl Input {
             .unwrap_or_default()
     }
 
+    /// The controller as a game sees it: keyboard and every gamepad combined.
+    pub fn pad_state(&self) -> crate::runtime::PadState {
+        use lumen::pad as b;
+        let mut st = crate::runtime::PadState { buttons: self.keys, axes: [0; 6] };
+        let k = self.keys;
+        if k & b::LEFT != 0 {
+            st.axes[0] -= 127;
+        }
+        if k & b::RIGHT != 0 {
+            st.axes[0] += 127;
+        }
+        if k & b::UP != 0 {
+            st.axes[1] -= 127;
+        }
+        if k & b::DOWN != 0 {
+            st.axes[1] += 127;
+        }
+        if let Some(g) = &self.gilrs {
+            use gilrs::{Axis, Button};
+            for (_, pad) in g.gamepads() {
+                let map = [
+                    (Button::DPadUp, b::UP), (Button::DPadDown, b::DOWN), (Button::DPadLeft, b::LEFT), (Button::DPadRight, b::RIGHT),
+                    (Button::South, if self.swap_buttons { b::II } else { b::I }),
+                    (Button::East, if self.swap_buttons { b::I } else { b::II }),
+                    (Button::West, b::III), (Button::North, b::IV),
+                    (Button::LeftTrigger, b::L1), (Button::RightTrigger, b::R1),
+                    (Button::LeftTrigger2, b::L2), (Button::RightTrigger2, b::R2),
+                    (Button::Start, b::START), (Button::Select, b::SELECT),
+                    (Button::LeftThumb, b::L3), (Button::RightThumb, b::R3),
+                ];
+                for (btn, bit) in map {
+                    if pad.is_pressed(btn) {
+                        st.buttons |= bit;
+                    }
+                }
+                let dz = self.dead_zone;
+                let stick = |v: f32| -> i32 {
+                    if v.abs() < dz { 0 } else { ((v.abs() - dz) / (1.0 - dz) * 127.0 * v.signum()) as i32 }
+                };
+                let ax = [
+                    stick(pad.value(Axis::LeftStickX)),
+                    -stick(pad.value(Axis::LeftStickY)),
+                    stick(pad.value(Axis::RightStickX)),
+                    -stick(pad.value(Axis::RightStickY)),
+                ];
+                for i in 0..4 {
+                    if ax[i].abs() > st.axes[i].abs() {
+                        st.axes[i] = ax[i];
+                    }
+                }
+                let trig = |b: Button| pad.button_data(b).map(|d| (d.value() * 255.0) as i32).unwrap_or(0);
+                st.axes[4] = st.axes[4].max(trig(Button::LeftTrigger2));
+                st.axes[5] = st.axes[5].max(trig(Button::RightTrigger2));
+            }
+        }
+        if st.buttons & b::L2 != 0 {
+            st.axes[4] = 255;
+        }
+        if st.buttons & b::R2 != 0 {
+            st.axes[5] = 255;
+        }
+        st.axes = st.axes.map(|a| a.clamp(-255, 255));
+        for i in 0..4 {
+            st.axes[i] = st.axes[i].clamp(-127, 127);
+        }
+        st
+    }
+
     pub fn take(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.queue)
     }
+}
+
+/// Keyboard layout for games: arrows/WASD are the d-pad and left stick,
+/// Space/Z = I, X = II, C = III, V = IV, Q/E = L1/R1, 1/3 = L2/R2,
+/// Enter = Start, Tab = Select.
+fn key_button(code: KeyCode) -> Option<u32> {
+    use lumen::pad as b;
+    Some(match code {
+        KeyCode::ArrowUp | KeyCode::KeyW => b::UP,
+        KeyCode::ArrowDown | KeyCode::KeyS => b::DOWN,
+        KeyCode::ArrowLeft | KeyCode::KeyA => b::LEFT,
+        KeyCode::ArrowRight | KeyCode::KeyD => b::RIGHT,
+        KeyCode::Space | KeyCode::KeyZ => b::I,
+        KeyCode::KeyX => b::II,
+        KeyCode::KeyC => b::III,
+        KeyCode::KeyV => b::IV,
+        KeyCode::KeyQ => b::L1,
+        KeyCode::KeyE => b::R1,
+        KeyCode::Digit1 => b::L2,
+        KeyCode::Digit3 => b::R2,
+        KeyCode::Enter | KeyCode::NumpadEnter => b::START,
+        KeyCode::Tab => b::SELECT,
+        _ => return None,
+    })
 }

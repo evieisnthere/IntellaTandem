@@ -19,12 +19,14 @@ mod cdscreen;
 mod config;
 mod drive;
 mod dvd;
+mod gamescreen;
 mod gfx;
 mod home;
 mod input;
 mod pages;
 mod profiles;
 mod quick;
+mod runtime;
 mod setup;
 mod shell;
 mod ui;
@@ -105,6 +107,7 @@ impl App {
         self.input.text_mode = self.shell.text_entry();
         self.input.poll();
         self.shell.pads = self.input.pad_names();
+        self.shell.pad = self.input.pad_state();
         let actions = self.input.take();
         self.shell.update(dt, &actions);
         if self.shell.quit {
@@ -325,6 +328,10 @@ fn main() {
         capture(args.get(i + 1).map(String::as_str).unwrap_or("capture"));
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--run-game") {
+        run_game(&args[i + 1..]);
+        return;
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR]");
         return;
@@ -350,4 +357,81 @@ fn main() {
         modifiers: ModifiersState::default(),
     };
     event_loop.run_app(&mut app).expect("run");
+}
+
+/// Developer tool: runs a game disc headless.
+///
+///     intella-tandem --run-game DISC FRAMES [SHOT_DIR]
+///
+/// Screenshots are taken every `TANDEM_SHOT_EVERY` frames (default 60).
+/// `TANDEM_PAD` scripts the controller: `0-120:I,120-300:I+RIGHT`.
+fn run_game(args: &[String]) {
+    use crate::runtime::{PadState, State};
+    let disc = std::path::PathBuf::from(args.first().map(String::as_str).unwrap_or("."));
+    let frames: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(300);
+    let shots = args.get(2).map(std::path::PathBuf::from);
+    let every: u64 = std::env::var("TANDEM_SHOT_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let script: Vec<(u64, u64, u32)> = std::env::var("TANDEM_PAD")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|part| {
+            let (range, btns) = part.split_once(':')?;
+            let (a, b) = range.split_once('-')?;
+            let mut bits = 0;
+            for n in btns.split('+') {
+                use lumen::pad::*;
+                bits |= match n.trim() {
+                    "UP" => UP, "DOWN" => DOWN, "LEFT" => LEFT, "RIGHT" => RIGHT, "I" => I, "II" => II, "III" => III, "IV" => IV,
+                    "L1" => L1, "R1" => R1, "L2" => L2, "R2" => R2, "START" => START, "SELECT" => SELECT, _ => 0,
+                };
+            }
+            Some((a.parse().ok()?, b.parse().ok()?, bits))
+        })
+        .collect();
+    let src = if disc.is_dir() { drive::Source::Folder(disc.clone()) } else { drive::Source::Image(disc.clone()) };
+    let text = drive::read_source_file(&src, "TANDEM.TOML").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let manifest: drive::GameManifest = toml::from_str(&text).unwrap_or_default();
+    let (audio, mut offline) = audio::Audio::offline();
+    let console = config::Console::default();
+    let mut screen = gamescreen::GameScreen::new(&src, &manifest, &console, None);
+    let mut text_r = gfx::Text::new();
+    let mut pix = tiny_skia::Pixmap::new(640, 480).unwrap();
+    if let Some(d) = &shots {
+        let _ = std::fs::create_dir_all(d);
+    }
+    // skip the licence screen
+    for _ in 0..140 {
+        screen.tick(1.0 / 60.0, PadState::default(), &audio);
+    }
+    let start = std::time::Instant::now();
+    for f in 0..frames {
+        let bits = script.iter().filter(|s| f >= s.0 && f < s.1).fold(0, |a, s| a | s.2);
+        let mut pad = PadState { buttons: bits, axes: [0; 6] };
+        if bits & lumen::pad::LEFT != 0 { pad.axes[0] = -127; }
+        if bits & lumen::pad::RIGHT != 0 { pad.axes[0] = 127; }
+        if bits & lumen::pad::R2 != 0 { pad.axes[5] = 255; }
+        screen.tick(1.0 / 60.0, pad, &audio);
+        offline.run(1.0 / 60.0);
+        if let (Some(d), true) = (&shots, (f + 1) % every == 0) {
+            screen.draw(&mut pix, &mut text_r);
+            let _ = pix.save_png(d.join(format!("f{:05}.png", f + 1)));
+        }
+        if let Some(p) = screen.perf() {
+            if (f + 1) % every == 0 {
+                println!("frame {:5}  cpu {:5.1}%  gpu {:5.1}%  fifo {:4.1}%  tris {:6}  px {:7}  voices {:2}  ram {:.1} MB  dropped {}",
+                         f + 1, p.cpu * 100.0, p.gpu * 100.0, p.fifo * 100.0, p.triangles, p.pixels, p.voices, p.ram as f32 / 1048576.0, p.dropped);
+            }
+        }
+        if screen.closed || screen.has_error() {
+            break;
+        }
+    }
+    if screen.has_error() {
+        screen.draw(&mut pix, &mut text_r);
+        if let Some(d) = &shots { let _ = pix.save_png(d.join("error.png")); }
+        println!("game stopped with an error");
+    }
+    let el = start.elapsed().as_secs_f32();
+    println!("{} frames in {:.2}s host time ({:.1} fps)", frames, el, frames as f32 / el);
+    let _ = State::Running;
 }

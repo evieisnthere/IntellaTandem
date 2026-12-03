@@ -46,6 +46,7 @@ pub struct Shell {
     pub toggle_fullscreen: bool,
     /// Names of connected gamepads (kept up to date by the host).
     pub pads: Vec<String>,
+    pub pad: crate::runtime::PadState,
     profile: Option<Profile>,
     audio: Audio,
     text: Text,
@@ -83,6 +84,7 @@ impl Shell {
             quit: false,
             toggle_fullscreen: false,
             pads: Vec::new(),
+            pad: Default::default(),
             profile: None,
             audio,
             text: Text::new(),
@@ -285,7 +287,7 @@ impl Shell {
             *t += dt;
         }
         let saver_min = self.console.screensaver_min as f32;
-        if saver_min > 0.0 && self.idle > saver_min * 60.0 && self.saver.is_none() && matches!(self.scene, Scene::Home(_)) {
+        if saver_min > 0.0 && self.idle > saver_min * 60.0 && self.saver.is_none() && matches!(&self.scene, Scene::Home(h) if !h.in_game()) {
             self.saver = Some(0.0);
         }
 
@@ -310,11 +312,17 @@ impl Shell {
                 }
                 Some(QuickEvent::Restart) => self.power_off(AfterPower::Reboot),
                 Some(QuickEvent::PowerOff) => self.power_off(AfterPower::Quit),
+                Some(QuickEvent::QuitGame) => {
+                    if let Scene::Home(h) = &mut self.scene {
+                        h.quit_game(&self.audio);
+                    }
+                }
                 _ => {}
             }
         } else if !paused && actions.contains(&Action::Home) && matches!(self.scene, Scene::Home(_)) {
             if !self.text_entry() {
-                self.quick = Some(Quick::new(self.profile.as_ref()));
+                let in_game = matches!(&self.scene, Scene::Home(h) if h.in_game());
+                self.quick = Some(Quick::new(self.profile.as_ref(), in_game));
                 crate::ui::open_sound(&self.audio);
                 actions.clear();
             }
@@ -362,6 +370,7 @@ impl Shell {
                     profile: &mut self.profile,
                     audio: &self.audio,
                     pads: &self.pads,
+                    pad: self.pad,
                     effects: Vec::new(),
                 };
                 let actions: Vec<Action> = actions.into_iter().filter(|a| *a != Action::Home).collect();

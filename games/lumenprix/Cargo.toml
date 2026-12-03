@@ -1,0 +1,13 @@
+[package]
+name = "lumenprix"
+version = "0.1.0"
+edition = "2021"
+description = "Lumen Prix: an arcade anti-gravity racer for the Intella Tandem"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tandem = { path = "../../sdk/tandem" }
+common = { path = "../common" }

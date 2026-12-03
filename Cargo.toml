@@ -1,5 +1,5 @@
 [workspace]
-members = ["system"]
+members = ["system", "sdk/lumen", "sdk/tools"]
 resolver = "2"
 
 [profile.release]

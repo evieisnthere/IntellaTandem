@@ -31,6 +31,8 @@ pub struct Ctx<'a> {
     pub audio: &'a Audio,
     /// Names of connected gamepads.
     pub pads: &'a [String],
+    /// The controller as a game reads it.
+    pub pad: crate::runtime::PadState,
     pub effects: Vec<Effect>,
 }
 

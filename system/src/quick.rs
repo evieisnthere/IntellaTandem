@@ -17,6 +17,7 @@ pub enum QuickEvent {
     Screensaver,
     Restart,
     PowerOff,
+    QuitGame,
 }
 
 enum Level {
@@ -26,6 +27,7 @@ enum Level {
 }
 
 pub struct Quick {
+    in_game: bool,
     level: Level,
     sel: usize,
     appear: f32,
@@ -33,18 +35,23 @@ pub struct Quick {
     header: Option<(String, Art)>,
 }
 
-const MAIN: [&str; 5] = ["Switch Profile", "Notifications", "Screensaver", "Restart", "Power Off"];
+const MAIN: [&str; 6] = ["Quit Game", "Switch Profile", "Notifications", "Screensaver", "Restart", "Power Off"];
 const PANEL_W: f32 = 250.0;
 
 impl Quick {
-    pub fn new(profile: Option<&Profile>) -> Quick {
+    pub fn new(profile: Option<&Profile>, in_game: bool) -> Quick {
         Quick {
+            in_game,
             level: Level::Main,
             sel: 0,
             appear: 0.0,
             closing: false,
             header: profile.map(|p| (p.name.clone(), art::avatar(p.avatar, p.colour_rgb()))),
         }
+    }
+
+    fn main(&self) -> &'static [&'static str] {
+        if self.in_game { &MAIN } else { &MAIN[1..] }
     }
 
     /// Fully closed after the closing animation.
@@ -62,7 +69,7 @@ impl Quick {
 
     fn count(&self) -> usize {
         match &self.level {
-            Level::Main => MAIN.len(),
+            Level::Main => self.main().len(),
             Level::Profiles(p, _) => p.len(),
             Level::Notes(_) => 0,
         }
@@ -114,13 +121,17 @@ impl Quick {
                     self.closing = true;
                     return Some(QuickEvent::Close);
                 }
-                self.sel = if matches!(self.level, Level::Profiles(..)) { 0 } else { 1 };
+                self.sel = if matches!(self.level, Level::Profiles(..)) { 0 } else { 1 } + self.in_game as usize;
                 self.level = Level::Main;
             }
             Action::Confirm => {
                 match &self.level {
-                    Level::Main => match self.sel {
+                    Level::Main => match self.sel + if self.in_game { 0 } else { 1 } {
                         0 => {
+                            self.closing = true;
+                            return Some(QuickEvent::QuitGame);
+                        }
+                        1 => {
                             let list = Profile::list();
                             if list.is_empty() {
                                 ui::thud(audio);
@@ -131,15 +142,15 @@ impl Quick {
                             self.sel = 0;
                             ui::open_sound(audio);
                         }
-                        1 => {
+                        2 => {
                             self.level = Level::Notes(history.to_vec());
                             ui::open_sound(audio);
                         }
-                        2 => {
+                        3 => {
                             self.closing = true;
                             return Some(QuickEvent::Screensaver);
                         }
-                        3 => {
+                        4 => {
                             self.closing = true;
                             return Some(QuickEvent::Restart);
                         }
@@ -200,7 +211,7 @@ impl Quick {
         text.draw(pix, Weight::Medium, heading, 12.0, lx, 122.0, Rgba(160, 190, 240, 255).alpha(a), Align::Left);
         match &self.level {
             Level::Main => {
-                for (i, label) in MAIN.iter().enumerate() {
+                for (i, label) in self.main().iter().enumerate() {
                     self.row(pix, text, i, label, None, lx, a);
                 }
             }

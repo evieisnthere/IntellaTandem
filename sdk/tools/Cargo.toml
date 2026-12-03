@@ -1,0 +1,14 @@
+[package]
+name = "tandem-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Intella Tandem SDK tools: shader assembler, texture converter, disc mastering"
+license = "MIT"
+
+[[bin]]
+name = "tandem-sdk"
+path = "src/main.rs"
+
+[dependencies]
+lumen = { path = "../lumen" }
+fontdue = "0.9"

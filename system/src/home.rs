@@ -42,12 +42,14 @@ pub struct Panel {
 enum AppKind {
     Cd,
     Dvd,
+    Game,
 }
 
 /// A full-screen application opened from the menu.
 enum App {
     Cd(CdScreen),
     Dvd(Box<DvdScreen>),
+    Game(Box<crate::gamescreen::GameScreen>),
 }
 
 #[derive(Clone)]
@@ -139,7 +141,7 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'sta
         BayA::Loaded(Disc::Game { manifest, .. }) => item(&manifest.title,
             [manifest.publisher.as_str(), &if manifest.year > 0 { manifest.year.to_string() } else { String::new() }]
                 .iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "),
-            ph(Placeholder::DataDisc), un("Games can't start yet: the game runtime is being built")),
+            ph(Placeholder::DataDisc), Act::App(AppKind::Game)),
         BayA::Loaded(Disc::DvdVideo { label }) => item("Bay A", format!("DVD Video · {label}"), ph(Placeholder::DataDisc),
                                                        Act::App(AppKind::Dvd)),
         BayA::Loaded(Disc::Data { label }) => item("Bay A", format!("{label} · not a Tandem disc"), ph(Placeholder::DataDisc),
@@ -403,6 +405,15 @@ impl Home {
                 }
                 return;
             }
+            Some(App::Game(screen)) => {
+                screen.tick(dt, ctx.pad, audio);
+                screen.handle_error_input(actions.contains(&Action::Back));
+                if screen.closed {
+                    screen.stop(audio);
+                    self.app = None;
+                }
+                return;
+            }
             Some(App::Dvd(screen)) => {
                 screen.tick(dt);
                 for &a in actions {
@@ -484,6 +495,15 @@ impl Home {
                                         cd.play(0);
                                     }
                                     self.app = Some(App::Cd(CdScreen::new(cd)));
+                                }
+                            }
+                            AppKind::Game => {
+                                if let Some(cd) = &mut self.cd {
+                                    cd.stop();
+                                }
+                                if let (Some(src), BayA::Loaded(Disc::Game { manifest, .. })) = (&self.source, &self.bay) {
+                                    let g = crate::gamescreen::GameScreen::new(src, manifest, ctx.console, ctx.profile.as_ref());
+                                    self.app = Some(App::Game(Box::new(g)));
                                 }
                             }
                             AppKind::Dvd => {
@@ -597,7 +617,22 @@ impl Home {
         })
     }
 
+    pub fn in_game(&self) -> bool {
+        matches!(self.app, Some(App::Game(_)))
+    }
+
+    pub fn quit_game(&mut self, audio: &Audio) {
+        if let Some(App::Game(g)) = &mut self.app {
+            g.stop(audio);
+            self.app = None;
+        }
+    }
+
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text, console: &Console, profile: Option<&Profile>) {
+        if let Some(App::Game(screen)) = &self.app {
+            screen.draw(pix, text);
+            return;
+        }
         if let Some(App::Dvd(screen)) = &self.app {
             screen.draw(pix, text);
             return;
