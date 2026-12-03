@@ -378,7 +378,7 @@ pub fn placeholder(which: Placeholder) -> Art {
     let mut glow = glow_of(&pix, (size / 40) as usize);
     let wide = glow_of(&pix, (size / 14) as usize);
     for (g, w) in glow.data_mut().chunks_mut(4).zip(wide.data().chunks(4)) {
-        let v = (g[3] as f32 * 0.7 + w[3] as f32 * 1.1).min(255.0) as u8;
+        let v = (g[3] as f32 * 0.55 + w[3] as f32 * 0.3).min(255.0) as u8;
         g.copy_from_slice(&[v, v, v, v]);
     }
     Art { shape, pixmap: pix, glow: Some(glow), tint: None }
@@ -399,7 +399,7 @@ pub fn draw_tile(pix: &mut Pixmap, art: &Art, x: f32, y: f32, w: f32, h: f32, al
     if art.shape == Shape::Icon {
         if let Some(g) = &art.glow {
             if focus > 0.01 {
-                draw_image(pix, g, x, y, w, h, (alpha * focus * 0.85).min(1.0));
+                draw_image(pix, g, x, y, w, h, (alpha * focus * 0.55).min(1.0));
             }
         }
         draw_image(pix, &art.pixmap, x, y, w, h, alpha);
