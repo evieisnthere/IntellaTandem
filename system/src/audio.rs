@@ -1,0 +1,335 @@
+//! System audio: a small real-time mixer on the host's output device.
+//!
+//! Plays sampled sounds (the boot chord) and synthesises the home screen's
+//! navigation motifs: short synth notes in the boot chord's key (D major),
+//! through a stereo ping-pong delay for space.
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+/// A stereo, 48 kHz sampled sound, interleaved L/R.
+#[derive(Clone)]
+pub struct Sound(pub Arc<Vec<f32>>);
+
+impl Sound {
+    pub fn from_wav(bytes: &[u8]) -> Option<Sound> {
+        let reader = hound::WavReader::new(std::io::Cursor::new(bytes)).ok()?;
+        let spec = reader.spec();
+        let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
+        let samples: Vec<f32> = reader
+            .into_samples::<i32>()
+            .filter_map(Result::ok)
+            .map(|s| s as f32 * scale)
+            .collect();
+        let stereo = if spec.channels == 1 {
+            samples.iter().flat_map(|&s| [s, s]).collect()
+        } else {
+            samples
+        };
+        Some(Sound(Arc::new(stereo)))
+    }
+}
+
+/// D major pentatonic, from D4 upwards (Hz).
+pub const SCALE: [f32; 10] = [
+    293.66, 329.63, 369.99, 440.00, 493.88, 587.33, 659.25, 739.99, 880.00, 987.77,
+];
+
+#[derive(Clone, Copy, Debug)]
+pub enum Tone {
+    /// Rounded synth pluck: category moves, selections.
+    Pluck,
+    /// Short, soft, airy tick: moving through a list.
+    Tick,
+    /// Muted low thud: unavailable or blocked.
+    Thud,
+}
+
+enum Cmd {
+    Play { sound: Sound, gain: f32 },
+    Note { freq: f32, gain: f32, tone: Tone, delay: f32 },
+    StopAll,
+}
+
+#[derive(Clone)]
+pub struct Audio {
+    tx: Option<Sender<Cmd>>,
+}
+
+/// Keeps the host stream alive; drop it to stop audio.
+pub struct AudioDevice {
+    _stream: Option<cpal::Stream>,
+}
+
+impl Audio {
+    /// Open the default output device. Falls back to silence if there is none.
+    pub fn open() -> (Audio, AudioDevice) {
+        match Self::try_open() {
+            Ok((tx, stream)) => (Audio { tx: Some(tx) }, AudioDevice { _stream: Some(stream) }),
+            Err(e) => {
+                eprintln!("audio: no output device ({e}); running silent");
+                (Audio { tx: None }, AudioDevice { _stream: None })
+            }
+        }
+    }
+
+    pub fn silent() -> Audio {
+        Audio { tx: None }
+    }
+
+    fn try_open() -> Result<(Sender<Cmd>, cpal::Stream), String> {
+        let host = cpal::default_host();
+        let device = host.default_output_device().ok_or("no default output device")?;
+        let supported = device.default_output_config().map_err(|e| e.to_string())?;
+        let format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let rate = config.sample_rate as f32;
+        let channels = config.channels as usize;
+        let (tx, rx) = channel();
+        let mut mixer = Mixer::new(rate, rx);
+        let err = |e| eprintln!("audio stream error: {e}");
+        let stream = match format {
+            cpal::SampleFormat::F32 => device.build_output_stream(
+                config,
+                move |out: &mut [f32], _| mixer.fill(out, channels, |s| s),
+                err,
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_output_stream(
+                config,
+                move |out: &mut [i16], _| {
+                    mixer.fill(out, channels, |s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                },
+                err,
+                None,
+            ),
+            other => return Err(format!("unsupported sample format {other:?}")),
+        }
+        .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok((tx, stream))
+    }
+
+    fn send(&self, cmd: Cmd) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    pub fn play(&self, sound: &Sound, gain: f32) {
+        self.send(Cmd::Play { sound: sound.clone(), gain });
+    }
+
+    pub fn note(&self, freq: f32, gain: f32, tone: Tone) {
+        self.note_after(freq, gain, tone, 0.0);
+    }
+
+    pub fn note_after(&self, freq: f32, gain: f32, tone: Tone, delay: f32) {
+        self.send(Cmd::Note { freq, gain, tone, delay });
+    }
+
+    pub fn stop_all(&self) {
+        self.send(Cmd::StopAll);
+    }
+}
+
+// --------------------------------------------------------------------------
+// Mixer (runs on the audio thread)
+// --------------------------------------------------------------------------
+
+enum Voice {
+    Sample { sound: Sound, pos: f64, step: f64, gain: f32 },
+    Synth(Synth),
+}
+
+struct Synth {
+    freq: f32,
+    gain: f32,
+    tone: Tone,
+    wait: u32,
+    t: u32,
+    phases: [f32; 3],
+    lp: [f32; 2],
+}
+
+impl Synth {
+    fn done(&self, rate: f32) -> bool {
+        let len = match self.tone {
+            Tone::Pluck => 1.6,
+            Tone::Tick => 0.5,
+            Tone::Thud => 0.6,
+        };
+        self.t as f32 > len * rate
+    }
+
+    fn next(&mut self, rate: f32) -> (f32, f32) {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return (0.0, 0.0);
+        }
+        let time = self.t as f32 / rate;
+        self.t += 1;
+        let (attack, decay, cutoff0, cutoff1, detune) = match self.tone {
+            Tone::Pluck => (0.004, 0.45, 4200.0, 700.0, 0.0035),
+            Tone::Tick => (0.002, 0.09, 6500.0, 2500.0, 0.002),
+            Tone::Thud => (0.003, 0.16, 900.0, 250.0, 0.006),
+        };
+        let env = (time / attack).min(1.0) * (-(time - attack).max(0.0) / decay).exp();
+        let cutoff = cutoff1 + (cutoff0 - cutoff1) * (-time / (decay * 0.6)).exp();
+        let a = 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp();
+
+        let f = self.freq;
+        let saw = |p: f32| 2.0 * p - 1.0;
+        for (i, ratio) in [1.0 - detune, 1.0 + detune, 0.5].iter().enumerate() {
+            self.phases[i] = (self.phases[i] + f * ratio / rate).fract();
+        }
+        let sine = (self.phases[2] * std::f32::consts::TAU).sin();
+        let l_in = saw(self.phases[0]) * 0.55 + sine * 0.45;
+        let r_in = saw(self.phases[1]) * 0.55 + sine * 0.45;
+        self.lp[0] += a * (l_in - self.lp[0]);
+        self.lp[1] += a * (r_in - self.lp[1]);
+        let g = env * self.gain;
+        (self.lp[0] * g, self.lp[1] * g)
+    }
+}
+
+struct Mixer {
+    rate: f32,
+    rx: Receiver<Cmd>,
+    voices: Vec<Voice>,
+    delay: Vec<[f32; 2]>,
+    delay_pos: usize,
+}
+
+impl Mixer {
+    fn new(rate: f32, rx: Receiver<Cmd>) -> Mixer {
+        Mixer {
+            rate,
+            rx,
+            voices: Vec::new(),
+            delay: vec![[0.0; 2]; (rate * 0.27) as usize],
+            delay_pos: 0,
+        }
+    }
+
+    fn fill<T: Copy>(&mut self, out: &mut [T], channels: usize, conv: impl Fn(f32) -> T) {
+        while let Ok(cmd) = self.rx.try_recv() {
+            match cmd {
+                Cmd::Play { sound, gain } => self.voices.push(Voice::Sample {
+                    sound,
+                    pos: 0.0,
+                    step: 48_000.0 / self.rate as f64,
+                    gain,
+                }),
+                Cmd::Note { freq, gain, tone, delay } => self.voices.push(Voice::Synth(Synth {
+                    freq,
+                    gain,
+                    tone,
+                    wait: (delay * self.rate) as u32,
+                    t: 0,
+                    phases: [0.0, 0.37, 0.0],
+                    lp: [0.0; 2],
+                })),
+                Cmd::StopAll => self.voices.clear(),
+            }
+        }
+        let rate = self.rate;
+        for frame in out.chunks_mut(channels) {
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            let (mut sl, mut sr) = (0.0f32, 0.0f32);
+            for v in &mut self.voices {
+                match v {
+                    Voice::Sample { sound, pos, step, gain } => {
+                        let i = *pos as usize;
+                        let data = &sound.0;
+                        if i * 2 + 3 < data.len() {
+                            let fr = (*pos - i as f64) as f32;
+                            l += (data[i * 2] * (1.0 - fr) + data[i * 2 + 2] * fr) * *gain;
+                            r += (data[i * 2 + 1] * (1.0 - fr) + data[i * 2 + 3] * fr) * *gain;
+                        }
+                        *pos += *step;
+                    }
+                    Voice::Synth(s) => {
+                        let (a, b) = s.next(rate);
+                        sl += a;
+                        sr += b;
+                    }
+                }
+            }
+            self.voices.retain(|v| match v {
+                Voice::Sample { sound, pos, .. } => (*pos as usize) * 2 + 3 < sound.0.len(),
+                Voice::Synth(s) => !s.done(rate),
+            });
+
+            // Ping-pong delay on the synth bus
+            let d = self.delay[self.delay_pos];
+            self.delay[self.delay_pos] = [sr * 0.6 + d[1] * 0.38, sl * 0.6 + d[0] * 0.38];
+            self.delay_pos = (self.delay_pos + 1) % self.delay.len();
+            l += sl + d[0] * 0.32;
+            r += sr + d[1] * 0.32;
+
+            let (l, r) = (soft_clip(l), soft_clip(r));
+            for (c, slot) in frame.iter_mut().enumerate() {
+                *slot = conv(if c % 2 == 0 { l } else { r });
+            }
+        }
+    }
+}
+
+fn soft_clip(x: f32) -> f32 {
+    if x.abs() < 0.8 {
+        x
+    } else {
+        x.signum() * (0.8 + 0.2 * ((x.abs() - 0.8) / 0.2).tanh())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(cmds: Vec<Cmd>, seconds: f32) -> Vec<f32> {
+        let (tx, rx) = channel();
+        let mut m = Mixer::new(48_000.0, rx);
+        for c in cmds {
+            tx.send(c).unwrap();
+        }
+        let mut out = vec![0.0f32; (48_000.0 * seconds) as usize * 2];
+        m.fill(&mut out, 2, |s| s);
+        out
+    }
+
+    fn peak(v: &[f32]) -> f32 {
+        v.iter().fold(0.0, |a, &b| a.max(b.abs()))
+    }
+
+    #[test]
+    fn boot_chord_plays_without_clipping() {
+        let chord = Sound::from_wav(include_bytes!("../../branding/boot_chord.wav")).unwrap();
+        assert!(chord.0.len() > 48_000 * 2 * 5, "chord should be over 5 s of stereo");
+        let out = render(vec![Cmd::Play { sound: chord, gain: 0.85 }], 2.0);
+        let p = peak(&out[48_000 * 2..]);
+        assert!(p > 0.3 && p < 1.0, "peak after the hit was {p}");
+    }
+
+    #[test]
+    fn navigation_notes_are_audible_and_decay() {
+        for tone in [Tone::Pluck, Tone::Tick, Tone::Thud] {
+            let out = render(vec![Cmd::Note { freq: SCALE[3], gain: 0.2, tone, delay: 0.0 }], 2.0);
+            let start = peak(&out[..9_600]);
+            let end = peak(&out[out.len() - 4_800..]);
+            assert!(start > 0.02, "{tone:?} too quiet: {start}");
+            assert!(start < 0.9, "{tone:?} too loud: {start}");
+            assert!(end < start * 0.05, "{tone:?} did not decay: {end}");
+        }
+    }
+
+    #[test]
+    fn delayed_note_starts_late() {
+        let out = render(vec![Cmd::Note { freq: SCALE[5], gain: 0.2, tone: Tone::Pluck, delay: 0.1 }], 0.3);
+        assert!(peak(&out[..4_000 * 2]) == 0.0);
+        assert!(peak(&out[5_000 * 2..]) > 0.02);
+    }
+}

@@ -1,0 +1,13 @@
+[workspace]
+members = ["system"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
