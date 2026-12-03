@@ -2,7 +2,7 @@
 
 The wordmark is drawn from geometric strokes rather than a font, so it renders
 identically everywhere. The double "ll" in "intella" stands for the Tandem's two
-side-by-side drive bays; in colour versions it carries the cyan accent, and on
+side-by-side drive bays; it carries a faint cool tint, and on
 its own it is the Tandem mark (app icon).
 
     python3 make_logo.py [OUT_DIR]
@@ -85,36 +85,38 @@ def svg(view, body, w=None, h=None, bg=None):
             f"{back}\n{body}\n</svg>\n")
 
 
-CYAN = "#3fe0d0"
+ACCENT_ON_DARK = "#a9c4c1"   # the "ll": a faint cool tint, not a colour
+ACCENT_ON_LIGHT = "#5d7472"
 GRAPHITE = "#1b1d21"
 SILVER = "#c9ccd1"
 
 FILES = {
     # Primary lockups
-    "intella_tandem_dark.svg": svg((-10, 6, 298, 136), wordmark_group(GRAPHITE, CYAN, "#55595f")),
-    "intella_tandem_light.svg": svg((-10, 6, 298, 136), wordmark_group("#f2f4f6", CYAN, SILVER)),
+    "intella_tandem_dark.svg": svg((-10, 6, 298, 136), wordmark_group(GRAPHITE, ACCENT_ON_LIGHT, "#6a6e74")),
+    "intella_tandem_light.svg": svg((-10, 6, 298, 136), wordmark_group("#f2f4f6", ACCENT_ON_DARK, SILVER)),
     "intella_dark.svg": svg((-10, 6, 298, 104), wordmark_group(GRAPHITE, GRAPHITE, "", with_tandem=False)),
     "intella_light.svg": svg((-10, 6, 298, 104), wordmark_group("#f2f4f6", "#f2f4f6", "", with_tandem=False)),
     # The Tandem mark: the two bays on their own (app icon)
     "tandem_mark.svg": svg((0, 0, 128, 128),
                            f'<rect width="128" height="128" rx="26" fill="{GRAPHITE}"/>'
-                           f'<g stroke="{CYAN}" stroke-width="15">'
+                           f'<g stroke="{ACCENT_ON_DARK}" stroke-width="15">'
                            f'<path d="M50.5,26 V102"/><path d="M77.5,26 V102"/></g>'),
 }
 
-# Boot screen: 640 x 480 (the console's native output), black, cyan VFD glow.
+# Boot screen: 640 x 480 (the console's native output), black, soft white glow.
 GLOW = """<defs>
 <filter id="glow" x="-30%" y="-60%" width="160%" height="220%">
-  <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="b1"/>
+  <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b1"/>
   <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="b2"/>
-  <feMerge><feMergeNode in="b2"/><feMergeNode in="b1"/><feMergeNode in="SourceGraphic"/></feMerge>
+  <feComponentTransfer in="b2" result="b2s"><feFuncA type="linear" slope="0.55"/></feComponentTransfer>
+  <feMerge><feMergeNode in="b2s"/><feMergeNode in="b1"/><feMergeNode in="SourceGraphic"/></feMerge>
 </filter>
 </defs>"""
-BOOT_COL = "#bff7f0"
+BOOT_COL = "#eef2f2"
 FILES["boot_screen.svg"] = svg(
     (0, 0, 640, 480),
     GLOW + f'<g transform="translate(181,167) scale(1.0)" filter="url(#glow)">'
-    + wordmark_group(BOOT_COL, CYAN, "#7fd8cf") + "</g>",
+    + wordmark_group(BOOT_COL, ACCENT_ON_DARK, "#9aa3a5") + "</g>",
     w=640, h=480, bg="#000000",
 )
 
