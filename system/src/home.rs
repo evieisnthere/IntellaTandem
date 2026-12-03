@@ -7,6 +7,11 @@ use chrono::Timelike;
 use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect, SpreadMode, Transform};
 
 use crate::art::{self, Art, Placeholder};
+use crate::audio::Audio;
+use crate::cdaudio::CdPlayer;
+use crate::cdscreen::{mmss, CdScreen};
+use crate::drive::{BayA, Disc, Source};
+use crate::dvd::DvdScreen;
 use crate::pages::{Ctx, PageKind, Pages};
 use crate::profiles::Profile;
 use crate::audio::{Tone, SCALE};
@@ -33,10 +38,23 @@ pub struct Panel {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AppKind {
+    Cd,
+    Dvd,
+}
+
+/// A full-screen application opened from the menu.
+enum App {
+    Cd(CdScreen),
+    Dvd(Box<DvdScreen>),
+}
+
 #[derive(Clone)]
 enum Act {
     Panel(Panel),
     Open(PageKind),
+    App(AppKind),
     /// Not possible on this hardware or with nothing inserted; the reason is shown.
     Unavailable(String),
 }
@@ -78,6 +96,11 @@ pub struct Home {
     avatar: Option<Art>,
     /// 0 = home menu showing, 1 = a page covers it.
     page_vis: f32,
+    bay: BayA,
+    source: Option<Source>,
+    /// The audio CD in Bay A; keeps playing when its screen is closed.
+    cd: Option<CdPlayer>,
+    app: Option<App>,
 }
 
 fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -88,7 +111,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn build(console: &Console, profile: Option<&Profile>) -> Vec<(&'static str, Vec<Item>)> {
+fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'static str, Vec<Item>)> {
     let item = |title: &str, sub: String, art: Art, act: Act| Item {
         title: title.into(),
         sub,
@@ -102,9 +125,34 @@ fn build(console: &Console, profile: Option<&Profile>) -> Vec<(&'static str, Vec
     let need_storage = "Requires an HDD or Network module in Bay B".to_string();
     let online = console.has_network();
 
+    let un = |s: &str| Act::Unavailable(s.into());
+    let bay_a = match bay {
+        BayA::NoDrive => item("Bay A", "No disc drive found on this computer".into(), ph(Placeholder::NoDrive),
+                              un("Connect a CD/DVD drive, or start with --bay-a to use a disc image")),
+        BayA::NoAccess(e) => item("Bay A", e.clone(), ph(Placeholder::NoDrive),
+                                  un("The drive can't be read: check you're in the 'cdrom' group")),
+        BayA::Empty => item("Bay A", "No disc inserted".into(), ph(Placeholder::NoDisc), un("Insert a game disc into Bay A")),
+        BayA::TrayOpen => item("Bay A", "Tray open".into(), ph(Placeholder::NoDisc), un("Close the tray")),
+        BayA::Reading => item("Bay A", "Reading disc…".into(), ph(Placeholder::Busy), un("Reading the disc…")),
+        BayA::Loaded(Disc::Audio { tracks }) => item("Bay A", format!("Audio CD · {} tracks", tracks.len()),
+                                                     ph(Placeholder::EmptyCd), Act::App(AppKind::Cd)),
+        BayA::Loaded(Disc::Game { manifest, .. }) => item(&manifest.title,
+            [manifest.publisher.as_str(), &if manifest.year > 0 { manifest.year.to_string() } else { String::new() }]
+                .iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "),
+            ph(Placeholder::DataDisc), un("Games can't start yet: the game runtime is being built")),
+        BayA::Loaded(Disc::DvdVideo { label }) => item("Bay A", format!("DVD Video · {label}"), ph(Placeholder::DataDisc),
+                                                       Act::App(AppKind::Dvd)),
+        BayA::Loaded(Disc::Data { label }) => item("Bay A", format!("{label} · not a Tandem disc"), ph(Placeholder::DataDisc),
+                                                   un("This disc isn't a Tandem game")),
+    };
+    let audio_cd = match bay {
+        BayA::Loaded(Disc::Audio { tracks }) => Some(tracks),
+        _ => None,
+    };
+    let dvd = matches!(bay, BayA::Loaded(Disc::DvdVideo { .. }));
+
     let games = vec![
-        item("Bay A", "No disc inserted".into(), ph(Placeholder::NoDisc),
-             Act::Unavailable("Insert a game disc into Bay A".into())),
+        bay_a,
         item("Installed Games",
              if storage.is_some() { "No games installed".into() } else { need_storage.clone() },
              ph(Placeholder::InstalledGames),
@@ -115,12 +163,28 @@ fn build(console: &Console, profile: Option<&Profile>) -> Vec<(&'static str, Vec
     ];
 
     let music = vec![
-        item("CD Player", "No disc in Bay A".into(), ph(Placeholder::EmptyCd),
-             Act::Unavailable("Insert an audio CD into Bay A".into())),
+        match audio_cd {
+            Some(t) => item("CD Player", format!("Audio CD · {} tracks · {}", t.len(),
+                                                 mmss(t.iter().map(|t| t.seconds()).sum())),
+                            ph(Placeholder::EmptyCd), Act::App(AppKind::Cd)),
+            None => item("CD Player", "No audio CD in Bay A".into(), ph(Placeholder::EmptyCd), un("Insert an audio CD into Bay A")),
+        },
         item("Music Library",
              if console.bay_b == BayB::Hdd { "No music copied yet".into() } else { "Requires an HDD module in Bay B".into() },
              ph(Placeholder::MusicLibrary),
              Act::Unavailable("Copy CDs to the hard drive to build a library".into())),
+    ];
+
+    let video = vec![
+        if dvd {
+            item("DVD Player", match bay { BayA::Loaded(Disc::DvdVideo { label }) => label.clone(), _ => String::new() },
+                 ph(Placeholder::Display), Act::App(AppKind::Dvd))
+        } else {
+            item("DVD Player", "No DVD in Bay A".into(), ph(Placeholder::Display), un("Insert a DVD-Video disc into Bay A"))
+        },
+        item("Video Library",
+             if console.bay_b == BayB::Hdd { "No videos copied yet".into() } else { "Requires an HDD module in Bay B".into() },
+             ph(Placeholder::Downloads), un("Video copied from the Media/TV module appears here")),
     ];
 
     let store = vec![
@@ -176,12 +240,13 @@ fn build(console: &Console, profile: Option<&Profile>) -> Vec<(&'static str, Vec
         item("Creator Mode", "Insert a Creator Mode disc".into(), ph(Placeholder::Creator),
              Act::Unavailable("Creator Mode starts from its own disc in Bay A".into())),
     ];
-    vec![("System", system), ("Music", music), ("Games", games), ("Store", store)]
+    vec![("System", system), ("Music", music), ("Video", video), ("Games", games), ("Store", store)]
 }
 
 impl Home {
     pub fn new(console: &Console, profile: Option<&Profile>, fake_hour: Option<f32>, text: &mut Text) -> Home {
-        let mut cats: Vec<Category> = build(console, profile)
+        let bay = BayA::Reading;
+        let mut cats: Vec<Category> = build(console, profile, &bay)
             .into_iter()
             .map(|(name, items)| Category {
                 name,
@@ -195,7 +260,7 @@ impl Home {
                 f: 0.0,
             })
             .collect();
-        let cat = 2;
+        let cat = cats.iter().position(|c| c.name == "Games").unwrap_or(0);
         let tint = cats[cat].items[0].art.tint.unwrap_or([0; 3]).map(|v| v as f32);
         let tint_amount = if cats[cat].items[0].art.tint.is_some() { 1.0 } else { 0.0 };
         let mut home = Home {
@@ -212,6 +277,10 @@ impl Home {
             pages: Pages::default(),
             avatar: profile.map(|p| art::avatar(p.avatar, p.colour_rgb())),
             page_vis: 0.0,
+            bay,
+            source: None,
+            cd: None,
+            app: None,
         };
         // Start with everything at its resting place (no animation on entry).
         for c in &mut cats {
@@ -232,7 +301,7 @@ impl Home {
     /// selection and animation state.
     pub fn refresh(&mut self, console: &Console, profile: Option<&Profile>) {
         self.avatar = profile.map(|p| art::avatar(p.avatar, p.colour_rgb()));
-        for (c, (_, items)) in self.cats.iter_mut().zip(build(console, profile)) {
+        for (c, (_, items)) in self.cats.iter_mut().zip(build(console, profile, &self.bay)) {
             let old = std::mem::replace(&mut c.items, items);
             for (n, o) in c.items.iter_mut().zip(old) {
                 n.y = o.y;
@@ -240,6 +309,32 @@ impl Home {
             }
             c.sel = c.sel.min(c.items.len() - 1);
         }
+    }
+
+    /// Bay A changed: load or drop the disc's player and update the menu.
+    pub fn set_bay(&mut self, bay: BayA, source: Option<Source>, audio: &Audio, console: &Console, profile: Option<&Profile>) {
+        let same_disc = self.bay == bay && self.source == source;
+        if !same_disc {
+            self.cd = match (&bay, &source) {
+                (BayA::Loaded(Disc::Audio { tracks }), Some(src)) => Some(CdPlayer::new(src.clone(), tracks.clone(), audio)),
+                _ => None,
+            };
+            let keep = matches!((&self.app, &bay), (Some(App::Dvd(_)), BayA::Loaded(Disc::DvdVideo { .. }))) && self.source == source;
+            if !keep {
+                self.app = None;
+            }
+        }
+        self.bay = bay;
+        self.source = source;
+        self.refresh(console, profile);
+    }
+
+    /// A line for the CD Player item while it plays in the background.
+    fn now_playing(&self) -> Option<String> {
+        let cd = self.cd.as_ref()?;
+        let (t, secs) = cd.position()?;
+        let state = if cd.paused() { "Paused" } else { "Playing" };
+        Some(format!("{state} · Track {} · {}", cd.tracks.get(t).map(|t| t.number).unwrap_or(1), mmss(secs)))
     }
 
     pub fn text_entry(&self) -> bool {
@@ -292,6 +387,34 @@ impl Home {
     pub fn update(&mut self, dt: f32, actions: &[Action], ctx: &mut Ctx) {
         let audio = ctx.audio;
         self.time += dt;
+        if let Some(cd) = &mut self.cd {
+            cd.tick();
+        }
+        match &mut self.app {
+            Some(App::Cd(screen)) => {
+                if let Some(cd) = &mut self.cd {
+                    screen.tick(dt, cd);
+                    for &a in actions {
+                        screen.handle(a, cd, audio);
+                    }
+                }
+                if screen.closed || self.cd.is_none() {
+                    self.app = None;
+                }
+                return;
+            }
+            Some(App::Dvd(screen)) => {
+                screen.tick(dt);
+                for &a in actions {
+                    screen.handle(a, audio);
+                }
+                if screen.closed {
+                    self.app = None;
+                }
+                return;
+            }
+            None => {}
+        }
         self.pages.tick(dt);
         let target = if self.pages.is_open() { 1.0 } else { 0.0 };
         self.page_vis += (target - self.page_vis) * (1.0 - (-dt * 12.0).exp());
@@ -350,6 +473,30 @@ impl Home {
                     }
                 }
                 Action::Confirm => match &cat.items[cat.sel].act {
+                    Act::App(kind) => {
+                        let kind = *kind;
+                        audio.note(SCALE[3], 0.16, Tone::Pluck);
+                        audio.note_after(SCALE[5], 0.16, Tone::Pluck, 0.06);
+                        match kind {
+                            AppKind::Cd => {
+                                if let Some(cd) = &mut self.cd {
+                                    if cd.position().is_none() {
+                                        cd.play(0);
+                                    }
+                                    self.app = Some(App::Cd(CdScreen::new(cd)));
+                                }
+                            }
+                            AppKind::Dvd => {
+                                // A playing CD stops: there's one drive.
+                                if let Some(cd) = &mut self.cd {
+                                    cd.stop();
+                                }
+                                if let (Some(src), BayA::Loaded(Disc::DvdVideo { label })) = (&self.source, &self.bay) {
+                                    self.app = Some(App::Dvd(Box::new(DvdScreen::new(src, label, audio))));
+                                }
+                            }
+                        }
+                    }
                     Act::Open(kind) => {
                         let kind = kind.clone();
                         audio.note(SCALE[3], 0.16, Tone::Pluck);
@@ -451,8 +598,17 @@ impl Home {
     }
 
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text, console: &Console, profile: Option<&Profile>) {
+        if let Some(App::Dvd(screen)) = &self.app {
+            screen.draw(pix, text);
+            return;
+        }
         let tint = self.tint.map(|v| v.round() as u8);
         background(pix, self.hour(console), self.time, Some((tint, self.tint_amount)));
+        if let (Some(App::Cd(screen)), Some(cd)) = (&self.app, &self.cd) {
+            screen.draw(pix, text, cd);
+            self.draw_status(pix, text, console, profile);
+            return;
+        }
         let menu = 1.0 - self.page_vis;
         if menu > 0.02 {
             self.draw_bar(pix, text, menu);
@@ -514,8 +670,10 @@ impl Home {
             let size = lerp(14.0, 19.0, it.f);
             let weight = if it.f > 0.5 { Weight::SemiBold } else { Weight::Regular };
             text.draw_shadowed(pix, weight, &it.title, size, tx, mid + lerp(5.0, -3.0, it.f), Rgba::WHITE.alpha(a), Align::Left);
+            let live = if it.title == "CD Player" { self.now_playing() } else { None };
+            let sub = live.as_deref().unwrap_or(&it.sub);
             if it.f > 0.05 {
-                text.draw_shadowed(pix, Weight::Regular, &it.sub, 12.0, tx, mid + 15.0,
+                text.draw_shadowed(pix, Weight::Regular, sub, 12.0, tx, mid + 15.0,
                                    Rgba(230, 236, 245, 255).alpha(a * it.f * 0.85), Align::Left);
             }
         }

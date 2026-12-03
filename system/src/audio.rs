@@ -53,6 +53,28 @@ enum Cmd {
     StopAll,
     /// Master volume and UI sound level, 0..1 each.
     Volume { master: f32, ui: f32 },
+    /// Play a stream (CD audio, a DVD's soundtrack) until detached.
+    Attach(Stream),
+    Detach,
+}
+
+/// Audio fed by another thread: interleaved stereo frames at `rate`.
+#[derive(Default)]
+pub struct StreamBuf {
+    pub frames: std::collections::VecDeque<[f32; 2]>,
+    pub rate: f32,
+    /// Frames played so far (for the player's position display).
+    pub consumed: u64,
+    pub paused: bool,
+    pub gain: f32,
+    /// Peak level of what was just played, for meters.
+    pub level: [f32; 2],
+}
+
+pub type Stream = std::sync::Arc<std::sync::Mutex<StreamBuf>>;
+
+pub fn new_stream(rate: f32) -> Stream {
+    std::sync::Arc::new(std::sync::Mutex::new(StreamBuf { rate, gain: 1.0, ..Default::default() }))
 }
 
 #[derive(Clone)]
@@ -79,6 +101,12 @@ impl Audio {
 
     pub fn silent() -> Audio {
         Audio { tx: None }
+    }
+
+    /// A mixer with no device, run by hand: for headless sessions and tests.
+    pub fn offline() -> (Audio, Offline) {
+        let (tx, rx) = channel();
+        (Audio { tx: Some(tx) }, Offline { mixer: Mixer::new(48_000.0, rx), buf: Vec::new() })
     }
 
     fn try_open() -> Result<(Sender<Cmd>, cpal::Stream), String> {
@@ -138,8 +166,30 @@ impl Audio {
         self.send(Cmd::Volume { master: curve(master), ui: curve(ui) });
     }
 
+    pub fn attach(&self, stream: &Stream) {
+        self.send(Cmd::Attach(stream.clone()));
+    }
+
+    pub fn detach(&self) {
+        self.send(Cmd::Detach);
+    }
+
     pub fn stop_all(&self) {
         self.send(Cmd::StopAll);
+    }
+}
+
+pub struct Offline {
+    mixer: Mixer,
+    buf: Vec<f32>,
+}
+
+impl Offline {
+    /// Mix `seconds` of audio and throw it away.
+    pub fn run(&mut self, seconds: f32) {
+        let n = (seconds * 48_000.0) as usize * 2;
+        self.buf.resize(n, 0.0);
+        self.mixer.fill(&mut self.buf, 2, |s| s);
     }
 }
 
@@ -211,6 +261,11 @@ struct Mixer {
     delay_pos: usize,
     master: f32,
     ui: f32,
+    stream: Option<Stream>,
+    /// Samples pulled from the stream: [0] is one before the current one.
+    ring: std::collections::VecDeque<[f32; 2]>,
+    /// Position between ring[1] and ring[2].
+    frac: f64,
 }
 
 impl Mixer {
@@ -223,6 +278,9 @@ impl Mixer {
             delay_pos: 0,
             master: 1.0,
             ui: 1.0,
+            stream: None,
+            ring: std::collections::VecDeque::new(),
+            frac: 0.0,
         }
     }
 
@@ -249,11 +307,64 @@ impl Mixer {
                     self.master = master;
                     self.ui = ui;
                 }
+                Cmd::Attach(st) => {
+                    self.stream = Some(st);
+                    self.ring.clear();
+                    self.frac = 0.0;
+                }
+                Cmd::Detach => {
+                    self.stream = None;
+                    self.ring.clear();
+                }
             }
         }
         let rate = self.rate;
+        // Pull what this buffer needs from the stream, under one lock.
+        let n_out = out.len() / channels.max(1);
+        let mut step = 0.0f64;
+        let mut stream_gain = 0.0f32;
+        let mut playing = false;
+        if let Some(st) = &self.stream {
+            let mut g = st.lock().unwrap();
+            if !g.paused {
+                playing = true;
+                step = g.rate as f64 / rate as f64;
+                stream_gain = g.gain;
+                let need = (n_out as f64 * step).ceil() as usize + 4;
+                while self.ring.len() < need {
+                    match g.frames.pop_front() {
+                        Some(f) => self.ring.push_back(f),
+                        None => break,
+                    }
+                }
+            }
+        }
+        let mut consumed = 0u64;
+        let mut peak = [0.0f32; 2];
         for frame in out.chunks_mut(channels) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
+            if playing && self.ring.len() >= 4 {
+                // 4-point cubic Hermite between ring[1] and ring[2].
+                let t = self.frac as f32;
+                let mut o = [0.0f32; 2];
+                for c in 0..2 {
+                    let (y0, y1, y2, y3) = (self.ring[0][c], self.ring[1][c], self.ring[2][c], self.ring[3][c]);
+                    let c1 = 0.5 * (y2 - y0);
+                    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+                    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+                    o[c] = ((c3 * t + c2) * t + c1) * t + y1;
+                }
+                l += o[0] * stream_gain;
+                r += o[1] * stream_gain;
+                peak[0] = peak[0].max(o[0].abs());
+                peak[1] = peak[1].max(o[1].abs());
+                self.frac += step;
+                while self.frac >= 1.0 && self.ring.len() >= 4 {
+                    self.ring.pop_front();
+                    self.frac -= 1.0;
+                    consumed += 1;
+                }
+            }
             let (mut sl, mut sr) = (0.0f32, 0.0f32);
             for v in &mut self.voices {
                 match v {
@@ -291,6 +402,11 @@ impl Mixer {
                 *slot = conv(if c % 2 == 0 { l } else { r });
             }
         }
+        if let Some(st) = &self.stream {
+            let mut g = st.lock().unwrap();
+            g.consumed += consumed;
+            g.level = [g.level[0] * 0.6 + peak[0] * 0.4, g.level[1] * 0.6 + peak[1] * 0.4];
+        }
     }
 }
 
@@ -315,6 +431,35 @@ mod tests {
         let mut out = vec![0.0f32; (48_000.0 * seconds) as usize * 2];
         m.fill(&mut out, 2, |s| s);
         out
+    }
+
+    #[test]
+    fn cd_stream_resamples_cleanly() {
+        // 1 second of a 1 kHz tone at CD rate, played on a 48 kHz device.
+        let st = new_stream(44_100.0);
+        {
+            let mut g = st.lock().unwrap();
+            for i in 0..44_100 {
+                let v = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / 44_100.0).sin();
+                g.frames.push_back([v, v]);
+            }
+        }
+        let out = render(vec![Cmd::Attach(st.clone())], 0.5);
+        let consumed = st.lock().unwrap().consumed;
+        assert!((consumed as i64 - 22_050).abs() < 10, "consumed {consumed}");
+        let left: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        assert!((peak(&left) - 0.5).abs() < 0.02, "peak {}", peak(&left));
+        // Zero crossings: 1 kHz over 0.5 s is ~1000 rising crossings.
+        let rising = left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        assert!((rising as i32 - 500).abs() <= 2, "rising crossings {rising}");
+        // Compare with the ideal tone: error stays small.
+        let err = left.iter().enumerate().skip(10).map(|(i, &v)| {
+            // the interpolator runs one source sample behind
+            let src = i as f64 * 44_100.0 / 48_000.0 + 1.0;
+            let ideal = 0.5 * ((src * 1000.0 / 44_100.0 * std::f64::consts::TAU).sin() as f32);
+            (v - ideal).abs()
+        }).fold(0.0f32, f32::max);
+        assert!(err < 0.01, "max error {err}");
     }
 
     fn peak(v: &[f32]) -> f32 {

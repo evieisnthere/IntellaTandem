@@ -8,6 +8,7 @@ use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use crate::art;
 use crate::audio::{Audio, Sound, Tone, SCALE};
 use crate::config::Console;
+use crate::drive::{BayA, Disc, Drive};
 use crate::gfx::{self, Align, Rgba, Text, Weight, H, W};
 use crate::home::Home;
 use crate::input::Action;
@@ -61,12 +62,16 @@ pub struct Shell {
     pending: Option<Console>,
     time: f32,
     applied_volume: Option<(u8, u8)>,
+    drive: Drive,
+    /// The drive state the home screen last saw.
+    bay_seen: u64,
+    last_bay: BayA,
 }
 
 const HOST_ITEMS: [&str; 4] = ["Resume", "Toggle fullscreen", "Insert / remove Intella Key", "Quit simulator"];
 
 impl Shell {
-    pub fn new(console: Console, audio: Audio, fake_hour: Option<f32>) -> Shell {
+    pub fn new(console: Console, audio: Audio, fake_hour: Option<f32>, drive: Drive) -> Shell {
         let svg = include_bytes!("../../branding/boot_screen.svg");
         let mut logo = Pixmap::new(W, H).expect("pixmap");
         if let Ok(tree) = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()) {
@@ -93,6 +98,9 @@ impl Shell {
             pending: None,
             time: 0.0,
             applied_volume: None,
+            drive,
+            bay_seen: 0,
+            last_bay: BayA::NoDrive,
         }
     }
 
@@ -153,7 +161,37 @@ impl Shell {
         }
     }
 
+    /// Tell the home screen about Bay A changes, with a notification.
+    fn poll_drive(&mut self) {
+        let Scene::Home(home) = &mut self.scene else { return };
+        let (gen, bay, src) = self.drive.state();
+        if gen == self.bay_seen {
+            return;
+        }
+        self.bay_seen = gen;
+        let msg = match &bay {
+            BayA::Loaded(Disc::Audio { tracks }) => Some(format!("Audio CD · {} tracks", tracks.len())),
+            BayA::Loaded(Disc::Game { manifest, .. }) => Some(format!("Game disc: {}", manifest.title)),
+            BayA::Loaded(Disc::DvdVideo { label }) => Some(format!("DVD Video: {label}")),
+            BayA::Loaded(Disc::Data { label }) => Some(format!("Disc: {label}")),
+            BayA::Empty | BayA::TrayOpen if matches!(self.last_bay, BayA::Loaded(_)) => Some("Bay A is empty".into()),
+            BayA::NoAccess(_) => Some("Can't read the disc drive".into()),
+            _ => None,
+        };
+        let icon = match &bay {
+            BayA::Loaded(Disc::Audio { .. }) => art::Placeholder::EmptyCd,
+            BayA::Loaded(_) => art::Placeholder::DataDisc,
+            _ => art::Placeholder::NoDisc,
+        };
+        home.set_bay(bay.clone(), src, &self.audio, &self.console, self.profile.as_ref());
+        self.last_bay = bay;
+        if let Some(m) = msg {
+            self.notes.push(&m, Some(art::placeholder(icon)), &self.audio);
+        }
+    }
+
     fn go_home(&mut self) {
+        self.bay_seen = 0;
         self.scene = Scene::Home(Box::new(Home::new(&self.console, self.profile.as_ref(), self.fake_hour, &mut self.text)));
         self.audio.note(SCALE[5], 0.06, Tone::Tick);
     }
@@ -313,8 +351,10 @@ impl Shell {
                     }
                 }
             }
-            Scene::Home(home) => {
-                if paused || self.quick.is_some() {
+            Scene::Home(_) if !paused => {
+                self.poll_drive();
+                let Scene::Home(home) = &mut self.scene else { return };
+                if self.quick.is_some() {
                     return;
                 }
                 let mut ctx = Ctx {
@@ -357,6 +397,7 @@ impl Shell {
                     }
                 }
             }
+            Scene::Home(_) => {}
             Scene::PowerOff { t, then, .. } => {
                 *t += dt;
                 if *t >= POWER_OFF_LEN {

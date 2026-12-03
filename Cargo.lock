@@ -934,7 +934,7 @@ dependencies = [
  "fontdue",
  "gilrs",
  "hound",
- "png",
+ "libc",
  "pollster",
  "resvg",
  "serde",

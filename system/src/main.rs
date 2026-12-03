@@ -4,6 +4,8 @@
 //!
 //!     intella-tandem              fullscreen, as the TV
 //!     intella-tandem --windowed   in a window (for development)
+//!     intella-tandem --bay-a PATH  use a device, disc image or folder as Bay A
+//!                                 (default: the computer's own drive)
 //!     intella-tandem --capture DIR
 //!                                 headless: run a scripted session and write
 //!                                 framebuffer PNGs to DIR (no display needed)
@@ -12,7 +14,11 @@
 
 mod art;
 mod audio;
+mod cdaudio;
+mod cdscreen;
 mod config;
+mod drive;
+mod dvd;
 mod gfx;
 mod home;
 mod input;
@@ -209,17 +215,41 @@ fn capture(dir: &str) {
     let home = std::path::Path::new(dir).join("home");
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("TANDEM_HOME", &home);
-    let mut shell = Shell::new(Console::default(), Audio::silent(), fake_hour());
+    let drive = match std::env::var_os("TANDEM_BAY_A") {
+        Some(p) => drive::Drive::start(Some(p.into())),
+        None => drive::Drive::none(),
+    };
+    let (audio, mut mixer) = Audio::offline();
+    let mut shell = Shell::new(Console::default(), audio, fake_hour(), drive);
     let mut pix = Pixmap::new(W, H).unwrap();
     use Action::*;
     enum S {
         Wait(f32),
+        /// Wait in real time too (for the drive thread).
+        Real(f32),
         Do(Action),
         Type(&'static str),
         Shot(&'static str),
     }
     use S::*;
-    let script = [
+    let setup = [
+        Wait(9.5), Do(Confirm), Wait(0.3), Do(Confirm), Wait(0.3), Do(Confirm), Wait(0.3), Do(Confirm), Wait(0.3),
+        Do(Confirm), Wait(0.3), Type("Evie"), Do(Start), Wait(0.3), Do(Confirm), Wait(0.3), Do(Confirm), Wait(0.3),
+        Do(Confirm), Wait(0.5),
+    ];
+    let media = [
+        Real(1.5), Wait(1.0), Shot("m01_home_disc_notification"), Do(Left), Do(Left), Wait(0.6), Shot("m02_music_cd"),
+        Do(Confirm), Real(0.5), Wait(3.0), Shot("m03_cd_player_playing"), Do(Down), Do(Down), Wait(0.3), Do(Confirm),
+        Real(0.4), Wait(2.0), Do(Start), Wait(0.3), Shot("m04_cd_track3_repeat"), Do(Confirm), Wait(0.5), Shot("m05_cd_paused"),
+        Do(Confirm), Do(Back), Wait(0.8), Shot("m06_now_playing_in_menu"),
+    ];
+    let dvd = [
+        Real(1.5), Wait(1.0), Do(Left), Wait(0.6), Shot("d01_video_dvd"), Do(Confirm), Real(3.0), Wait(1.5),
+        Shot("d02_dvd_playing"), Real(1.0), Wait(2.0), Do(Confirm), Wait(0.2), Shot("d03_dvd_paused_osd"), Do(Confirm),
+        Do(Right), Real(2.0), Wait(1.0), Shot("d04_dvd_skipped"), Do(Back), Wait(0.8), Shot("d05_back_home"),
+    ];
+    let which = std::env::var("TANDEM_SCRIPT").unwrap_or_default();
+    let main_script = [
         Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),
         Wait(4.6), Shot("03_setup_hardware"), Wait(2.0), Do(Confirm), Wait(0.5), Shot("04_setup_language"),
         Do(Confirm), Wait(0.3), Do(Up), Wait(0.5), Shot("05_setup_cable_svideo"), Do(Down), Wait(0.2), Do(Confirm),
@@ -242,6 +272,11 @@ fn capture(dir: &str) {
         Wait(1.3), Wait(6.0), Shot("29_rebooted_home"), Do(HostMenu), Wait(0.2), Shot("30_host_menu"), Do(Back),
         Do(Home), Wait(0.3), Do(Up), Do(Down), Do(Down), Do(Confirm), Wait(2.5), Shot("31_screensaver"),
     ];
+    let script: Vec<S> = match which.as_str() {
+        "media" => setup.into_iter().chain(media).collect(),
+        "dvd" => setup.into_iter().chain(dvd).collect(),
+        _ => main_script.into_iter().collect(),
+    };
     let dt = 1.0 / 60.0;
     for step in script {
         match step {
@@ -249,12 +284,24 @@ fn capture(dir: &str) {
                 let mut t = 0.0;
                 while t < secs {
                     shell.update(dt, &[]);
+                    mixer.run(dt);
+                    shell.draw(&mut pix);
+                    t += dt;
+                }
+            }
+            Real(secs) => {
+                let mut t = 0.0;
+                while t < secs {
+                    std::thread::sleep(std::time::Duration::from_secs_f32(dt));
+                    shell.update(dt, &[]);
+                    mixer.run(dt);
                     shell.draw(&mut pix);
                     t += dt;
                 }
             }
             Do(a) => {
                 shell.update(dt, &[a]);
+                mixer.run(dt);
                 shell.draw(&mut pix);
             }
             Type(text) => {
@@ -279,9 +326,10 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("intella-tandem [--windowed] [--capture DIR]");
+        println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR]");
         return;
     }
+    let bay_a = args.iter().position(|a| a == "--bay-a").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     let console = Console::load();
     if Console::path().is_some_and(|p| !p.exists()) {
         console.save();
@@ -291,7 +339,7 @@ fn main() {
     let mut app = App {
         windowed: args.iter().any(|a| a == "--windowed"),
         video: None,
-        shell: Shell::new(console, audio, fake_hour()),
+        shell: Shell::new(console, audio, fake_hour(), drive::Drive::start(bay_a)),
         input: Input::new(true),
         _audio: device,
         pix: Pixmap::new(W, H).unwrap(),
