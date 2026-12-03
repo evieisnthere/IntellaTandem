@@ -2,7 +2,7 @@
 
 The wordmark is drawn from geometric strokes rather than a font, so it renders
 identically everywhere. The double "ll" in "intella" stands for the Tandem's two
-side-by-side drive bays; it carries a faint cool tint, and on
+side-by-side drive bays; it is the one blue element against white and silver, and on
 its own it is the Tandem mark (app icon).
 
     python3 make_logo.py [OUT_DIR]
@@ -85,8 +85,8 @@ def svg(view, body, w=None, h=None, bg=None):
             f"{back}\n{body}\n</svg>\n")
 
 
-ACCENT_ON_DARK = "#a9c4c1"   # the "ll": a faint cool tint, not a colour
-ACCENT_ON_LIGHT = "#5d7472"
+ACCENT_ON_DARK = "#4f93ee"   # the "ll": the one colour in the logo
+ACCENT_ON_LIGHT = "#2a68c8"
 GRAPHITE = "#1b1d21"
 SILVER = "#c9ccd1"
 

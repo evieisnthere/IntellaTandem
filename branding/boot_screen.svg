@@ -10,7 +10,7 @@
 </defs><g transform="translate(181,167) scale(1.0)" filter="url(#glow)"><g fill="none" stroke-linecap="butt" stroke-linejoin="miter" >
 <g stroke="#eef2f2" stroke-width="11"><path d="M5.5,44 V100"/><path d="M26.5,44 V100 M26.5,72 A22.5,22.5 0 0 1 71.5,72 V100"/><path d="M97,22 V100 M84,49.5 H110"/><path d="M123.5,72 H168.5 A22.5,22.5 0 1 0 161.91,87.91"/><path d="M272.5,72 A22.5,22.5 0 1 0 227.5,72 A22.5,22.5 0 1 0 272.5,72 Z M272.5,44 V100"/></g>
 <rect x="0" y="24" width="11" height="11" fill="#eef2f2"/>
-<g stroke="#a9c4c1" stroke-width="11"><path d="M187.5,16 V100"/><path d="M208.5,16 V100"/></g>
+<g stroke="#4f93ee" stroke-width="11"><path d="M187.5,16 V100"/><path d="M208.5,16 V100"/></g>
 <g stroke="#9aa3a5" stroke-width="3.5" stroke-linejoin="bevel"><path d="M60.0,115.75 H74.0 M67.0,114.0 V130.0"/><path d="M88.0,130.0 L95.0,114.0 L102.0,130.0 M90.9,125.0 H99.1"/><path d="M116.0,130.0 V114.0 L130.0,130.0 V114.0"/><path d="M145.75,115.75 H150.0 A6.25,6.25 0 0 1 150.0,128.25 H145.75 Z"/><path d="M186.0,115.75 H173.75 V128.25 H186.0 M173.75,122.0 H184.0"/><path d="M201.75,130.0 V115.0 L209.0,124.0 L216.25,115.0 V130.0"/></g>
 </g></g>
 </svg>
