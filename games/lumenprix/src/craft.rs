@@ -92,9 +92,10 @@ impl Craft {
         let grip = if drifting { 1.6 } else { 7.5 };
         self.vang -= track_turn * dt;
         self.vang += (self.yaw - self.vang) * (grip * dt).min(1.0);
-        // without input, the craft eases straight along the track
+        // without input the craft keeps its heading (the track turns away
+        // under it), with just a little settling so a tap doesn't linger
         if ctl.steer == 0.0 && !drifting {
-            self.yaw -= self.yaw * (1.5 * dt).min(1.0);
+            self.yaw -= self.yaw * (0.25 * dt).min(1.0);
         }
 
         self.dist += self.speed * self.vang.cos() * dt;
@@ -115,7 +116,7 @@ impl Craft {
                 self.scrape = 0.25;
             } else {
                 // sliding along it
-                self.speed -= self.speed * 0.4 * dt;
+                self.speed -= self.speed * 1.1 * dt;
                 self.scrape = self.scrape.max(0.1);
             }
             // turn the nose off the barrier so grip doesn't steer us back in

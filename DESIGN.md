@@ -162,7 +162,10 @@ data (for example a racer's lap, speed and rev bar).
 | Shoulders | Two digital bumpers on the front edge, two analog triggers below them |
 | Connection | Wired; USB 1.1 electrically, with Intella's own keyed plug |
 
-OPEN: LCD refresh rate and greyscale depth, and the SDK interface for drawing to it.
+The LCD has **four shades at 30 Hz** (2 bits per pixel, a 1.5 KB frame). A
+game draws into a buffer in its own RAM and calls `lcd_present`, which costs
+40,000 CPU cycles; the pad shows the newest frame at its next refresh. The
+SDK's `tandem::lcd` adds a 5 × 7 font, rectangles and bar gauges.
 
 ---
 
