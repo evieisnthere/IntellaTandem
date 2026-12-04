@@ -438,9 +438,11 @@ fn parse_src(s: &str, st: Stage) -> Result<Src, String> {
 /// Pixel arithmetic precision: 12-bit fixed point, steps of 1/256, [-8, 8].
 #[inline]
 pub fn fixed12(x: f32) -> f32 {
+    // Round to the nearest 1/256 with the float-magic trick (1.5 * 2^23):
+    // adding it pushes the fraction out of the mantissa. Ties go to even.
+    const MAGIC: f32 = 12_582_912.0;
     let v = (x * 256.0).clamp(-2048.0, 2048.0);
-    let r = if v >= 0.0 { (v + 0.5) as i32 } else { (v - 0.5) as i32 };
-    r as f32 * (1.0 / 256.0)
+    ((v + MAGIC) - MAGIC) * (1.0 / 256.0)
 }
 
 #[cfg(test)]

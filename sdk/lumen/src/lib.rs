@@ -116,3 +116,93 @@ pub mod conduit {
     pub const LZ: u32 = 1;
     pub const CHANNELS: u32 = 4;
 }
+
+/// IMA ADPCM in the Chorus block format.
+pub mod adpcm {
+    use alloc::vec::Vec;
+
+    pub const STEPS: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
+        143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282,
+        1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
+        9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+    ];
+    pub const INDEX: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+
+    fn step(pred: &mut i32, idx: &mut i32, n: i32) {
+        let s = STEPS[*idx as usize];
+        let mut diff = s >> 3;
+        if n & 4 != 0 {
+            diff += s;
+        }
+        if n & 2 != 0 {
+            diff += s >> 1;
+        }
+        if n & 1 != 0 {
+            diff += s >> 2;
+        }
+        *pred = if n & 8 != 0 { *pred - diff } else { *pred + diff }.clamp(-32768, 32767);
+        *idx = (*idx + INDEX[n as usize]).clamp(0, 88);
+    }
+
+    /// Encodes 16-bit mono samples into 36-byte blocks of 64 samples (the
+    /// last block is padded with silence).
+    pub fn encode(samples: &[i16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut pred = 0i32;
+        let mut idx = 0i32;
+        for block in samples.chunks(crate::snd::ADPCM_BLOCK_SAMPLES) {
+            out.extend_from_slice(&(pred as i16).to_le_bytes());
+            out.push(idx as u8);
+            out.push(0);
+            let mut nibbles = [0u8; 64];
+            for (i, nb) in nibbles.iter_mut().enumerate() {
+                let target = *block.get(i).unwrap_or(&0) as i32;
+                // choose the nibble whose decoded value lands closest
+                let mut best = (i32::MAX, 0, pred, idx);
+                for n in 0..16 {
+                    let (mut p, mut x) = (pred, idx);
+                    step(&mut p, &mut x, n);
+                    let e = (p - target).abs();
+                    if e < best.0 {
+                        best = (e, n, p, x);
+                    }
+                }
+                *nb = best.1 as u8;
+                pred = best.2;
+                idx = best.3;
+            }
+            for k in 0..32 {
+                out.push(nibbles[2 * k] | nibbles[2 * k + 1] << 4);
+            }
+        }
+        out
+    }
+
+    /// Decodes blocks (for tools and tests).
+    pub fn decode(data: &[u8]) -> Vec<i16> {
+        let mut out = Vec::new();
+        for b in data.chunks_exact(crate::snd::ADPCM_BLOCK_BYTES) {
+            let mut pred = i16::from_le_bytes([b[0], b[1]]) as i32;
+            let mut idx = (b[2] as i32).clamp(0, 88);
+            for i in 0..64 {
+                let byte = b[4 + i / 2];
+                let n = if i % 2 == 0 { byte & 15 } else { byte >> 4 } as i32;
+                step(&mut pred, &mut idx, n);
+                out.push(pred as i16);
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn round_trip() {
+            let s: alloc::vec::Vec<i16> = (0..6400).map(|i| ((i as f32 * 0.05).sin() * 12000.0) as i16).collect();
+            let d = super::decode(&super::encode(&s));
+            let err: f32 = s.iter().zip(&d).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / s.len() as f32;
+            assert!(err < 300.0, "error {}", err);
+        }
+    }
+}

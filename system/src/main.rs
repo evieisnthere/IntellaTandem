@@ -433,5 +433,7 @@ fn run_game(args: &[String]) {
     }
     let el = start.elapsed().as_secs_f32();
     println!("{} frames in {:.2}s host time ({:.1} fps)", frames, el, frames as f32 / el);
+    let pr: Vec<u64> = runtime::gpu::PROF.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+    println!("gpu draws {:.2}s ({} draws, {:.1}/frame), raster {:.2}s", pr[0] as f64 / 1e9, pr[1], pr[1] as f64 / frames as f64, pr[2] as f64 / 1e9);
     let _ = State::Running;
 }

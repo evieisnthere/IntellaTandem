@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 lumen = { path = "../lumen" }
 fontdue = "0.9"
+
+[lib]
+name = "tandem_sdk"
+path = "src/lib.rs"

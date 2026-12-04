@@ -75,6 +75,9 @@ pub struct Gpu {
 
     vprog: Option<Arc<Program>>,
     pprog: Option<Arc<Program>>,
+    pcomp: Option<Arc<Compiled>>,
+    /// Draws waiting to be rasterized (until a flush).
+    jobs: Vec<Job>,
     prog_cache: HashMap<(u32, u32, u64), Arc<Program>>,
     vconst: [[f32; 4]; 96],
     pconst: [[f32; 4]; 8],
@@ -103,6 +106,9 @@ pub struct Gpu {
     threads: usize,
 }
 
+/// Host profiling: draw nanoseconds, draws, raster nanoseconds.
+pub static PROF: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 fn rd(mem: &[u8], addr: u32) -> u32 {
     let a = addr as usize;
     match mem.get(a..a + 4) {
@@ -128,6 +134,8 @@ impl Gpu {
             contention: 1.0,
             vprog: None,
             pprog: None,
+            pcomp: None,
+            jobs: Vec::new(),
             prog_cache: HashMap::new(),
             vconst: [[0.0; 4]; 96],
             pconst: [[0.0; 4]; 8],
@@ -198,6 +206,7 @@ impl Gpu {
             let cost = self.execute(mem, op, &payload);
             self.clock += ((cost * GPU_TO_CPU) as f32 * self.contention) as u64;
         }
+        self.flush(mem);
     }
 
     /// Executes one command; returns its cost in GPU cycles.
@@ -206,6 +215,7 @@ impl Gpu {
         match op {
             cmd::NOP => 1,
             cmd::CLEAR => {
+                self.flush(mem);
                 let flags = arg(0);
                 let color = arg(1);
                 let depth = f32::from_bits(arg(2));
@@ -256,6 +266,7 @@ impl Gpu {
                 if op == cmd::VPROG {
                     self.vprog = prog;
                 } else {
+                    self.pcomp = prog.as_ref().map(|p| Arc::new(Compiled::new(p)));
                     self.pprog = prog;
                 }
                 // uploading microcode: one word per clock
@@ -329,6 +340,7 @@ impl Gpu {
                 count as u64 / 4 + self.draw(mem, prim, vaddr, &idx)
             }
             cmd::FLIP => {
+                self.flush(mem);
                 if self.target.is_some() {
                     self.write_back(mem);
                     self.target = None;
@@ -346,7 +358,7 @@ impl Gpu {
                 1
             }
             cmd::TARGET => {
-                self.write_back(mem);
+                self.flush(mem);
                 let addr = arg(0);
                 if addr == 0 {
                     self.target = None;
@@ -426,22 +438,45 @@ impl Gpu {
     }
 
     fn draw(&mut self, mem: &mut [u8], prim: u32, vaddr: u32, idx: &[u32]) -> u64 {
-        let (Some(vp), Some(pp)) = (self.vprog.clone(), self.pprog.clone()) else {
+        let _t0 = std::time::Instant::now();
+        let r = self.draw_inner(mem, prim, vaddr, idx);
+        PROF[0].fetch_add(_t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        PROF[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+
+    fn draw_inner(&mut self, mem: &mut [u8], prim: u32, vaddr: u32, idx: &[u32]) -> u64 {
+        let (Some(vp), Some(pp), Some(comp)) = (self.vprog.clone(), self.pprog.clone(), self.pcomp.clone()) else {
             self.error("draw without vertex and pixel programs");
             return 4;
         };
         self.stats.draws += 1;
-        // Vertex stage, with a small post-transform cache.
-        let mut cache: HashMap<u32, usize> = HashMap::new();
+        // Vertex stage, with a post-transform cache.
+        let lo = idx.iter().copied().min().unwrap_or(0);
+        let hi = idx.iter().copied().max().unwrap_or(0);
         let mut verts: Vec<VOut> = Vec::new();
         let mut order: Vec<usize> = Vec::with_capacity(idx.len());
-        for &i in idx {
-            let slot = *cache.entry(i).or_insert_with(|| {
-                let input = self.fetch_vertex(mem, vaddr, i);
-                verts.push(run_vertex(&vp.code, &input, &self.vconst));
-                verts.len() - 1
-            });
-            order.push(slot);
+        if hi - lo < 1 << 16 {
+            let mut cache = vec![usize::MAX; (hi - lo + 1) as usize];
+            for &i in idx {
+                let c = &mut cache[(i - lo) as usize];
+                if *c == usize::MAX {
+                    let input = self.fetch_vertex(mem, vaddr, i);
+                    verts.push(run_vertex(&vp.code, &input, &self.vconst));
+                    *c = verts.len() - 1;
+                }
+                order.push(*c);
+            }
+        } else {
+            let mut cache: HashMap<u32, usize> = HashMap::new();
+            for &i in idx {
+                let slot = *cache.entry(i).or_insert_with(|| {
+                    let input = self.fetch_vertex(mem, vaddr, i);
+                    verts.push(run_vertex(&vp.code, &input, &self.vconst));
+                    verts.len() - 1
+                });
+                order.push(slot);
+            }
         }
         let vcost = (verts.len() as u64 * vp.code.len().max(1) as u64) / hw::VERTEX_UNITS + 8;
 
@@ -467,7 +502,33 @@ impl Gpu {
             (self.scissor[0] + self.scissor[2]).min(surf_w),
             (self.scissor[1] + self.scissor[3]).min(surf_h),
         ];
-        let mut screen: Vec<[SVert; 3]> = Vec::with_capacity(tris.len());
+        let tex_cost: u64 = pp
+            .code
+            .iter()
+            .filter(|i| i.op == Op::Texld)
+            .map(|i| if matches!(self.tex[i.src[1].index as usize & 3].format, tex::ARGB8888 | tex::LINEAR8888) { 2 } else { 1 })
+            .sum();
+        let ops_per_px = (tex_cost + pp.arith_ops() as u64).max(1);
+        let vars: Vec<usize> = (0..6).filter(|&r| comp.inputs & (1 << r) != 0).collect();
+        let mut job = Job {
+            st: PixelState {
+                prog: comp,
+                pconst: self.pconst,
+                tex: self.tex,
+                blend: self.blend,
+                depth_test: self.depth_test,
+                depth_write: self.depth_write,
+                alpha_ref: self.alpha_ref as f32 / 255.0,
+                color_write: self.color_write,
+                scissor: sc,
+            },
+            tris: Vec::with_capacity(tris.len()),
+            planes: Vec::new(),
+            vars,
+            ops_per_px,
+            estimate: 0,
+        };
+        let mut ntris = 0u64;
         for t in &tris {
             let poly = clip_near([&verts[t[0]], &verts[t[1]], &verts[t[2]]]);
             if poly.len() < 3 {
@@ -486,69 +547,87 @@ impl Gpu {
                 if culled || area == 0.0 || !area.is_finite() {
                     continue;
                 }
-                screen.push(tri);
+                ntris += 1;
+                job.add(&tri, area);
             }
         }
-        let ntris = screen.len() as u64;
         self.stats.triangles += ntris;
+        let estimate = job.estimate;
+        if !job.tris.is_empty() {
+            self.jobs.push(job);
+        }
+        vcost + ntris * 4 + estimate
+    }
 
-        let texs: Vec<TexView> = self.tex.iter().map(|t| TexView::new(mem, t)).collect();
-        let tex_cost: u64 = pp
-            .code
-            .iter()
-            .filter(|i| i.op == Op::Texld)
-            .map(|i| if matches!(self.tex[i.src[1].index as usize & 3].format, tex::ARGB8888 | tex::LINEAR8888) { 2 } else { 1 })
-            .sum();
-        let ops_per_px = (tex_cost + pp.arith_ops() as u64).max(1);
-        let state = PixelState {
-            prog: pp.clone(),
-            pconst: self.pconst,
-            blend: self.blend,
-            depth_test: self.depth_test,
-            depth_write: self.depth_write,
-            alpha_ref: self.alpha_ref as f32 / 255.0,
-            color_write: self.color_write,
-            scissor: sc,
-        };
-
+    /// Rasterizes the waiting draws and corrects the GPU clock from the
+    /// estimate to the real cost (depth rejection is cheaper than shading).
+    fn flush(&mut self, mem: &mut [u8]) {
+        if self.jobs.is_empty() {
+            return;
+        }
+        let _t1 = std::time::Instant::now();
+        let jobs = std::mem::take(&mut self.jobs);
         let threads = self.threads;
-        let surf = match &mut self.target {
-            Some((_, s)) => s,
-            None => &mut self.display,
-        };
-        let (sw, sh) = (surf.w, surf.h);
-        let (shaded, rejected) = if screen.is_empty() {
-            (0, 0)
-        } else if threads <= 1 || sh < 64 || screen.len() < 4 {
-            raster_band(&screen, &state, &texs, &mut surf.color, &mut surf.depth, sw, 0, sh)
-        } else {
-            let bands = threads * 2;
-            let rows = sh.div_ceil(bands);
-            let screen = &screen;
-            let state = &state;
-            let texs = &texs;
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = surf
+        let mut counts = vec![(0u64, 0u64); jobs.len()];
+        {
+            let texs: Vec<[TexView; 4]> = jobs.iter().map(|j| j.st.tex.each_ref().map(|t| TexView::new(mem, t))).collect();
+            let surf = match &mut self.target {
+                Some((_, s)) => s,
+                None => &mut self.display,
+            };
+            let (sw, sh) = (surf.w, surf.h);
+            let work: usize = jobs.iter().map(|j| j.tris.len()).sum();
+            if threads <= 1 || sh < 64 || work < 8 {
+                raster_band(&jobs, &texs, &mut surf.color, &mut surf.depth, sw, 0, sh, &mut counts);
+            } else {
+                let rows = 16;
+                let bands: Vec<std::sync::Mutex<(usize, &mut [u32], &mut [f32])>> = surf
                     .color
                     .chunks_mut(rows * sw)
                     .zip(surf.depth.chunks_mut(rows * sw))
                     .enumerate()
-                    .map(|(b, (c, d))| {
-                        scope.spawn(move || {
-                            let y0 = b * rows;
-                            let y1 = (y0 + rows).min(sh);
-                            raster_band(screen, state, texs, c, d, sw, y0, y1)
-                        })
-                    })
+                    .map(|(b, (c, d))| std::sync::Mutex::new((b * rows, c, d)))
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap_or((0, 0))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
-            })
-        };
-        drop(texs);
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let (jobs, texs, bands, next) = (&jobs, &texs, &bands, &next);
+                let partial: Vec<Vec<(u64, u64)>> = std::thread::scope(|scope| {
+                    let hs: Vec<_> = (0..threads)
+                        .map(|_| {
+                            scope.spawn(move || {
+                                let mut c = vec![(0u64, 0u64); jobs.len()];
+                                loop {
+                                    let b = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    let Some(band) = bands.get(b) else { break };
+                                    let mut g = band.lock().unwrap();
+                                    let (y0, ref mut col, ref mut dep) = *g;
+                                    let y1 = (y0 + rows).min(sh);
+                                    raster_band(jobs, texs, col, dep, sw, y0, y1, &mut c);
+                                }
+                                c
+                            })
+                        })
+                        .collect();
+                    hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                });
+                for p in partial {
+                    for (k, v) in p.into_iter().enumerate() {
+                        counts[k].0 += v.0;
+                        counts[k].1 += v.1;
+                    }
+                }
+            }
+        }
+        let mut actual = 0i64;
+        let mut estimate = 0i64;
+        for (j, (shaded, rejected)) in jobs.iter().zip(&counts) {
+            self.stats.pixels += shaded;
+            actual += (shaded * j.ops_per_px / hw::PIXEL_PIPES + rejected / (hw::PIXEL_PIPES * 4)) as i64;
+            estimate += j.estimate as i64;
+        }
+        let delta = ((actual - estimate) * GPU_TO_CPU as i64) as f32 * self.contention;
+        self.clock = (self.clock as i64 + delta as i64).max(0) as u64;
         self.write_back(mem);
-        self.stats.pixels += shaded;
-        let pcost = shaded * ops_per_px / hw::PIXEL_PIPES + rejected / (hw::PIXEL_PIPES * 4);
-        vcost + ntris * 4 + pcost
+        PROF[2].fetch_add(_t1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Converts the front buffer for display.
@@ -589,52 +668,6 @@ fn swz(v: [f32; 4], s: &lumen::shader::Src) -> [f32; 4] {
         }
     }
     o
-}
-
-#[inline]
-fn alu(op: Op, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> [f32; 4] {
-    let map2 = |f: &dyn Fn(f32, f32) -> f32| [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), f(a[3], b[3])];
-    match op {
-        Op::Mov => a,
-        Op::Add => map2(&|x, y| x + y),
-        Op::Sub => map2(&|x, y| x - y),
-        Op::Mul => map2(&|x, y| x * y),
-        Op::Mad => [a[0] * b[0] + c[0], a[1] * b[1] + c[1], a[2] * b[2] + c[2], a[3] * b[3] + c[3]],
-        Op::Dp3 => [a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; 4],
-        Op::Dp4 => [a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; 4],
-        Op::Rcp => [if a[0] == 0.0 { f32::MAX } else { 1.0 / a[0] }; 4],
-        Op::Rsq => [if a[0] == 0.0 { f32::MAX } else { 1.0 / a[0].abs().sqrt() }; 4],
-        Op::Min => map2(&|x, y| x.min(y)),
-        Op::Max => map2(&|x, y| x.max(y)),
-        Op::Slt => map2(&|x, y| if x < y { 1.0 } else { 0.0 }),
-        Op::Sge => map2(&|x, y| if x >= y { 1.0 } else { 0.0 }),
-        Op::Frc => [a[0] - a[0].floor(), a[1] - a[1].floor(), a[2] - a[2].floor(), a[3] - a[3].floor()],
-        Op::Exp => [a[0].exp2(); 4],
-        Op::Log => [if a[0] == 0.0 { -f32::MAX } else { a[0].abs().log2() }; 4],
-        Op::Lrp => [
-            a[0] * b[0] + (1.0 - a[0]) * c[0],
-            a[1] * b[1] + (1.0 - a[1]) * c[1],
-            a[2] * b[2] + (1.0 - a[2]) * c[2],
-            a[3] * b[3] + (1.0 - a[3]) * c[3],
-        ],
-        Op::Cmp => [
-            if a[0] >= 0.0 { b[0] } else { c[0] },
-            if a[1] >= 0.0 { b[1] } else { c[1] },
-            if a[2] >= 0.0 { b[2] } else { c[2] },
-            if a[3] >= 0.0 { b[3] } else { c[3] },
-        ],
-        Op::Abs => [a[0].abs(), a[1].abs(), a[2].abs(), a[3].abs()],
-        Op::Texld => a,
-    }
-}
-
-#[inline]
-fn write(dst: &mut [f32; 4], v: [f32; 4], mask: u8, sat: bool) {
-    for k in 0..4 {
-        if mask & (1 << k) != 0 {
-            dst[k] = if sat { v[k].clamp(0.0, 1.0) } else { v[k] };
-        }
-    }
 }
 
 fn run_vertex(code: &[Instr], input: &[[f32; 4]; 8], c: &[[f32; 4]; 96]) -> VOut {
@@ -724,106 +757,143 @@ fn project(v: &VOut, vp: [i32; 4]) -> SVert {
 
 /// A texture as the samplers see it for one draw.
 struct TexView<'a> {
-    mem: &'a [u8],
-    addr: usize,
+    /// The texture's bytes (empty if it lies outside RAM: reads give 0).
+    data: &'a [u8],
+    pal: &'a [u8],
     format: u32,
-    lw: u32,
-    lh: u32,
-    w: i32,
-    h: i32,
+    m: u32,
+    wide: bool,
+    mask: u32,
+    wm: i32,
+    hm: i32,
+    wf: f32,
+    hf: f32,
     bilinear: bool,
     clamp_u: bool,
     clamp_v: bool,
-    palette: usize,
+}
+
+/// floor() for values already clamped to a sane range.
+#[inline]
+fn ffloor(x: f32) -> i32 {
+    // SAFETY: callers clamp x to +-2^24, well inside i32.
+    let i = unsafe { x.to_int_unchecked::<i32>() };
+    if (i as f32) > x { i - 1 } else { i }
 }
 
 impl<'a> TexView<'a> {
     fn new(mem: &'a [u8], t: &TexState) -> TexView<'a> {
+        let (w, h) = (1usize << t.lw, 1usize << t.lh);
+        let bpp = match t.format {
+            tex::ARGB8888 | tex::LINEAR8888 => 4,
+            tex::RGB565 | tex::ARGB4444 => 2,
+            _ => 1,
+        };
+        let a = t.addr as usize;
+        let data = mem.get(a..a + w * h * bpp).unwrap_or(&[]);
+        let p = t.palette as usize;
+        let pal = if t.format == tex::PAL8 { mem.get(p..p + 1024).unwrap_or(&[]) } else { &[] };
+        let m = t.lw.min(t.lh);
         TexView {
-            mem,
-            addr: t.addr as usize,
+            data,
+            pal,
             format: t.format,
-            lw: t.lw,
-            lh: t.lh,
-            w: 1 << t.lw,
-            h: 1 << t.lh,
+            m,
+            wide: t.lw > t.lh,
+            mask: (1 << m) - 1,
+            wm: w as i32 - 1,
+            hm: h as i32 - 1,
+            wf: w as f32,
+            hf: h as f32,
             bilinear: t.flags & cmd::TEX_BILINEAR != 0,
             clamp_u: t.flags & cmd::TEX_CLAMP_U != 0,
             clamp_v: t.flags & cmd::TEX_CLAMP_V != 0,
-            palette: t.palette as usize,
         }
     }
 
     #[inline]
-    fn byte(&self, a: usize) -> u8 {
-        self.mem.get(a).copied().unwrap_or(0)
-    }
-
-    #[inline]
-    fn word(&self, a: usize) -> u32 {
-        match self.mem.get(a..a + 4) {
+    fn word(b: &[u8], i: usize) -> u32 {
+        match b.get(i * 4..i * 4 + 4) {
             Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             None => 0,
         }
     }
 
+    /// The x part of a texel index (swizzled layouts interleave x and y).
     #[inline]
-    fn half(&self, a: usize) -> u16 {
-        match self.mem.get(a..a + 2) {
-            Some(b) => u16::from_le_bytes([b[0], b[1]]),
-            None => 0,
+    fn ix(&self, x: i32) -> u32 {
+        let x = if self.clamp_u { x.clamp(0, self.wm) } else { x & self.wm } as u32;
+        if self.format == tex::LINEAR8888 {
+            return x;
         }
+        tex::spread(x & self.mask) | if self.wide { (x >> self.m) << (2 * self.m) } else { 0 }
     }
 
-    /// Texel (x, y) as ARGB8888.
     #[inline]
-    fn texel(&self, x: i32, y: i32) -> u32 {
-        let x = if self.clamp_u { x.clamp(0, self.w - 1) } else { x & (self.w - 1) } as u32;
-        let y = if self.clamp_v { y.clamp(0, self.h - 1) } else { y & (self.h - 1) } as u32;
-        let i = if self.format == tex::LINEAR8888 { y * self.w as u32 + x } else { tex::texel_index(x, y, self.lw, self.lh) } as usize;
+    fn iy(&self, y: i32) -> u32 {
+        let y = if self.clamp_v { y.clamp(0, self.hm) } else { y & self.hm } as u32;
+        if self.format == tex::LINEAR8888 {
+            return y * (self.wm as u32 + 1);
+        }
+        tex::spread(y & self.mask) << 1 | if self.wide { 0 } else { (y >> self.m) << (2 * self.m) }
+    }
+
+    /// Texel at a (combined) index, as ARGB8888.
+    #[inline]
+    fn texel(&self, i: u32) -> u32 {
+        let i = i as usize;
         match self.format {
-            tex::ARGB8888 | tex::LINEAR8888 => self.word(self.addr + i * 4),
+            tex::ARGB8888 | tex::LINEAR8888 => Self::word(self.data, i),
             tex::RGB565 => {
-                let p = self.half(self.addr + i * 2) as u32;
+                let p = match self.data.get(i * 2..i * 2 + 2) {
+                    Some(b) => u16::from_le_bytes([b[0], b[1]]) as u32,
+                    None => 0,
+                };
                 let r = (p >> 11) & 31;
                 let g = (p >> 5) & 63;
                 let b = p & 31;
                 0xFF00_0000 | ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2)
             }
             tex::ARGB4444 => {
-                let p = self.half(self.addr + i * 2) as u32;
+                let p = match self.data.get(i * 2..i * 2 + 2) {
+                    Some(b) => u16::from_le_bytes([b[0], b[1]]) as u32,
+                    None => 0,
+                };
                 let n = |s: u32| ((p >> s) & 15) * 17;
                 n(12) << 24 | n(8) << 16 | n(4) << 8 | n(0)
             }
-            tex::PAL8 => {
-                let k = self.byte(self.addr + i) as usize;
-                self.word(self.palette + k * 4)
-            }
+            tex::PAL8 => match self.data.get(i) {
+                Some(&k) => Self::word(self.pal, k as usize),
+                None => 0,
+            },
             tex::L8 => {
-                let l = self.byte(self.addr + i) as u32;
+                let l = self.data.get(i).copied().unwrap_or(0) as u32;
                 0xFF00_0000 | l << 16 | l << 8 | l
             }
             _ => 0xFFFF_00FF,
         }
     }
 
+    #[inline]
     fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        const K: f32 = 1.0 / 255.0;
         let unpack = |c: u32| -> [f32; 4] {
-            [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, (c >> 24) as f32 / 255.0]
+            [((c >> 16) & 255) as f32 * K, ((c >> 8) & 255) as f32 * K, (c & 255) as f32 * K, (c >> 24) as f32 * K]
         };
-        let fu = u * self.w as f32;
-        let fv = v * self.h as f32;
+        // max/min also turn NaN into a number
+        let fu = (u * self.wf).max(-1.0e7).min(1.0e7);
+        let fv = (v * self.hf).max(-1.0e7).min(1.0e7);
         if !self.bilinear {
-            return unpack(self.texel(fu.floor() as i32, fv.floor() as i32));
+            return unpack(self.texel(self.ix(ffloor(fu)) | self.iy(ffloor(fv))));
         }
         let (x, y) = (fu - 0.5, fv - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let (x0, y0) = (x0 as i32, y0 as i32);
-        let a = unpack(self.texel(x0, y0));
-        let b = unpack(self.texel(x0 + 1, y0));
-        let c = unpack(self.texel(x0, y0 + 1));
-        let d = unpack(self.texel(x0 + 1, y0 + 1));
+        let (x0, y0) = (ffloor(x), ffloor(y));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let (xa, xb, ya, yb) = (self.ix(x0), self.ix(x0 + 1), self.iy(y0), self.iy(y0 + 1));
+        let a = unpack(self.texel(xa | ya));
+        let b = unpack(self.texel(xb | ya));
+        let c = unpack(self.texel(xa | yb));
+        let d = unpack(self.texel(xb | yb));
         let mut o = [0.0; 4];
         for k in 0..4 {
             let top = a[k] + (b[k] - a[k]) * fx;
@@ -834,9 +904,81 @@ impl<'a> TexView<'a> {
     }
 }
 
+/// A pixel program with its operands resolved to one register file:
+/// r0-5 at 0, v0-1 at 6, t0-3 at 8, c0-7 at 12.
+struct Compiled {
+    code: Vec<CInstr>,
+    /// Which interpolated registers the program reads (bits 0-3 t0-3, 4-5 v0-1).
+    inputs: u8,
+}
+
+#[derive(Clone, Copy)]
+struct CSrc {
+    reg: u8,
+    swizzle: [u8; 4],
+    negate: bool,
+    plain: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CInstr {
+    op: Op,
+    n: u8,
+    dst: u8,
+    mask: u8,
+    sat: bool,
+    src: [CSrc; 3],
+}
+
+const REG_V: usize = 6;
+const REG_T: usize = 8;
+const REG_C: usize = 12;
+const REGS: usize = 20;
+
+impl Compiled {
+    fn new(p: &Program) -> Compiled {
+        let mut inputs = 0u8;
+        let code = p
+            .code
+            .iter()
+            .map(|i| {
+                let n = i.op.sources();
+                let mut src = [CSrc { reg: 0, swizzle: [0, 1, 2, 3], negate: false, plain: true }; 3];
+                for (k, s) in i.src.iter().enumerate().take(n) {
+                    let reg = match s.file {
+                        File::Temp => s.index as usize % 6,
+                        File::Input => {
+                            inputs |= 16 << (s.index & 1);
+                            REG_V + (s.index as usize & 1)
+                        }
+                        File::Tex => {
+                            inputs |= 1 << (s.index & 3);
+                            REG_T + (s.index as usize & 3)
+                        }
+                        File::Const => REG_C + (s.index as usize & 7),
+                        // samplers: the index is all texld needs
+                        _ => s.index as usize & 3,
+                    };
+                    src[k] = CSrc { reg: reg as u8, swizzle: s.swizzle, negate: s.negate, plain: s.swizzle == [0, 1, 2, 3] && !s.negate };
+                }
+                if i.op == Op::Texld {
+                    // texld always reads its coordinates from t[n]
+                    inputs |= 1 << (i.src[0].index & 3);
+                    src[0].reg = (REG_T + (i.src[0].index as usize & 3)) as u8;
+                    src[1].reg = i.src[1].index & 3;
+                }
+                CInstr { op: i.op, n: n as u8, dst: (i.dst_index % 6), mask: i.mask, sat: i.saturate, src }
+            })
+            .collect();
+        Compiled { code, inputs }
+    }
+}
+
+/// Everything the rasterizer needs for one draw's pixels.
 struct PixelState {
-    prog: Arc<Program>,
+    prog: Arc<Compiled>,
     pconst: [[f32; 4]; 8],
+    tex: [TexState; 4],
     blend: u32,
     depth_test: u32,
     depth_write: bool,
@@ -845,146 +987,261 @@ struct PixelState {
     scissor: [i32; 4],
 }
 
-/// Runs the pixel program. `t` are texture coordinates, `v` colours.
+/// A set-up triangle: bounds, edge equations and attribute planes.
+struct Tri {
+    bounds: [i32; 4],
+    /// Edge functions A*x + B*y + C, positive inside.
+    edges: [[f32; 3]; 3],
+    /// Whether a pixel exactly on the edge is inside (top-left rule).
+    tl: [bool; 3],
+    /// Index of this triangle's first plane in `Job::planes`.
+    plane: usize,
+}
+
+/// A draw waiting for the rasterizer.
+struct Job {
+    st: PixelState,
+    tris: Vec<Tri>,
+    /// Per triangle: z, 1/w, then 4 per interpolated register, each as
+    /// (value at 0,0, d/dx, d/dy).
+    planes: Vec<[f32; 3]>,
+    /// The interpolated registers, as indices into SVert::var.
+    vars: Vec<usize>,
+    ops_per_px: u64,
+    estimate: u64,
+}
+
+fn plane(a: &SVert, b: &SVert, c: &SVert, fa: f32, fb: f32, fc: f32, inv_area: f32) -> [f32; 3] {
+    let dx = ((fb - fa) * (c.y - a.y) - (fc - fa) * (b.y - a.y)) * inv_area;
+    let dy = ((fc - fa) * (b.x - a.x) - (fb - fa) * (c.x - a.x)) * inv_area;
+    [fa - dx * a.x - dy * a.y, dx, dy]
+}
+
+impl Job {
+    fn add(&mut self, tri: &[SVert; 3], area: f32) {
+        let [a, b, c] = tri;
+        let sc = self.st.scissor;
+        let minx = a.x.min(b.x).min(c.x).floor().max(sc[0] as f32) as i32;
+        let maxx = a.x.max(b.x).max(c.x).ceil().min(sc[2] as f32) as i32;
+        let miny = a.y.min(b.y).min(c.y).floor().max(sc[1] as f32) as i32;
+        let maxy = a.y.max(b.y).max(c.y).ceil().min(sc[3] as f32) as i32;
+        if minx >= maxx || miny >= maxy {
+            return;
+        }
+        let sign = if area > 0.0 { 1.0 } else { -1.0 };
+        let mut edges = [[0.0; 3]; 3];
+        let mut tl = [false; 3];
+        for (k, (p, q)) in [(b, c), (c, a), (a, b)].into_iter().enumerate() {
+            let (ex, ey) = (q.x - p.x, q.y - p.y);
+            // e = ((x - px) * ey - (y - py) * ex) * -sign
+            edges[k] = [-sign * ey, sign * ex, -sign * (ex * p.y - ey * p.x)];
+            let top_left = (ey < 0.0) || (ey == 0.0 && ex > 0.0);
+            tl[k] = if sign > 0.0 { top_left } else { !top_left };
+        }
+        let inv = 1.0 / area;
+        let at = self.planes.len();
+        self.planes.push(plane(a, b, c, a.z, b.z, c.z, inv));
+        self.planes.push(plane(a, b, c, a.inv_w, b.inv_w, c.inv_w, inv));
+        for &r in &self.vars {
+            for j in 0..4 {
+                self.planes.push(plane(a, b, c, a.var[r][j], b.var[r][j], c.var[r][j], inv));
+            }
+        }
+        self.estimate += ((area.abs() * 0.5) as u64).min((W * H) as u64) * self.ops_per_px / hw::PIXEL_PIPES;
+        self.tris.push(Tri { bounds: [minx, maxx, miny, maxy], edges, tl, plane: at });
+    }
+}
+
 #[inline]
-fn run_pixel(st: &PixelState, texs: &[TexView], t: &[[f32; 4]; 4], v: &[[f32; 4]; 2]) -> [f32; 4] {
-    let mut r = [[0.0f32; 4]; 6];
-    for i in &st.prog.code {
+fn alu(op: Op, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> [f32; 4] {
+    match op {
+        Op::Mov | Op::Texld => a,
+        Op::Add => [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+        Op::Sub => [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]],
+        Op::Mul => [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]],
+        Op::Mad => [a[0] * b[0] + c[0], a[1] * b[1] + c[1], a[2] * b[2] + c[2], a[3] * b[3] + c[3]],
+        Op::Dp3 => [a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; 4],
+        Op::Dp4 => [a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; 4],
+        Op::Rcp => [if a[0] == 0.0 { f32::MAX } else { 1.0 / a[0] }; 4],
+        Op::Rsq => [if a[0] == 0.0 { f32::MAX } else { 1.0 / a[0].abs().sqrt() }; 4],
+        Op::Min => [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), a[3].min(b[3])],
+        Op::Max => [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+        Op::Slt => [(a[0] < b[0]) as u8 as f32, (a[1] < b[1]) as u8 as f32, (a[2] < b[2]) as u8 as f32, (a[3] < b[3]) as u8 as f32],
+        Op::Sge => [(a[0] >= b[0]) as u8 as f32, (a[1] >= b[1]) as u8 as f32, (a[2] >= b[2]) as u8 as f32, (a[3] >= b[3]) as u8 as f32],
+        Op::Frc => [a[0] - a[0].floor(), a[1] - a[1].floor(), a[2] - a[2].floor(), a[3] - a[3].floor()],
+        Op::Exp => [a[0].exp2(); 4],
+        Op::Log => [if a[0] == 0.0 { -f32::MAX } else { a[0].abs().log2() }; 4],
+        Op::Lrp => [
+            a[0] * b[0] + (1.0 - a[0]) * c[0],
+            a[1] * b[1] + (1.0 - a[1]) * c[1],
+            a[2] * b[2] + (1.0 - a[2]) * c[2],
+            a[3] * b[3] + (1.0 - a[3]) * c[3],
+        ],
+        Op::Cmp => [
+            if a[0] >= 0.0 { b[0] } else { c[0] },
+            if a[1] >= 0.0 { b[1] } else { c[1] },
+            if a[2] >= 0.0 { b[2] } else { c[2] },
+            if a[3] >= 0.0 { b[3] } else { c[3] },
+        ],
+        Op::Abs => [a[0].abs(), a[1].abs(), a[2].abs(), a[3].abs()],
+    }
+}
+
+#[inline]
+fn write(dst: &mut [f32; 4], v: [f32; 4], mask: u8, sat: bool) {
+    if mask == 15 && !sat {
+        *dst = v;
+        return;
+    }
+    for k in 0..4 {
+        if mask & (1 << k) != 0 {
+            dst[k] = if sat { v[k].clamp(0.0, 1.0) } else { v[k] };
+        }
+    }
+}
+
+#[inline]
+fn fetch(r: &[[f32; 4]; REGS], s: &CSrc) -> [f32; 4] {
+    let v = r[s.reg as usize];
+    if s.plain {
+        return v;
+    }
+    let mut o = [v[s.swizzle[0] as usize & 3], v[s.swizzle[1] as usize & 3], v[s.swizzle[2] as usize & 3], v[s.swizzle[3] as usize & 3]];
+    if s.negate {
+        for x in &mut o {
+            *x = -*x;
+        }
+    }
+    o
+}
+
+/// Runs the pixel program over the register file (inputs already loaded).
+#[inline]
+fn run_pixel(prog: &Compiled, texs: &[TexView; 4], r: &mut [[f32; 4]; REGS]) -> [f32; 4] {
+    for i in &prog.code {
         if i.op == Op::Texld {
-            let tc = t[i.src[0].index as usize & 3];
-            let s = texs[i.src[1].index as usize & 3].sample(tc[0], tc[1]);
-            write(&mut r[i.dst_index as usize % 6], s, i.mask, i.saturate);
+            let tc = r[i.src[0].reg as usize];
+            let s = texs[i.src[1].reg as usize & 3].sample(tc[0], tc[1]);
+            write(&mut r[i.dst as usize], s, i.mask, i.sat);
             continue;
         }
-        let read = |s: &lumen::shader::Src, r: &[[f32; 4]; 6]| -> [f32; 4] {
-            let x = match s.file {
-                File::Temp => r[s.index as usize % 6],
-                File::Input => v[s.index as usize & 1],
-                File::Tex => t[s.index as usize & 3],
-                File::Const => st.pconst[s.index as usize & 7],
-                _ => [0.0; 4],
-            };
-            swz(x, s)
-        };
-        let n = i.op.sources();
-        let a = read(&i.src[0], &r);
-        let b = if n > 1 { read(&i.src[1], &r) } else { [0.0; 4] };
-        let c = if n > 2 { read(&i.src[2], &r) } else { [0.0; 4] };
+        let a = fetch(r, &i.src[0]);
+        let b = if i.n > 1 { fetch(r, &i.src[1]) } else { [0.0; 4] };
+        let c = if i.n > 2 { fetch(r, &i.src[2]) } else { [0.0; 4] };
         let mut x = alu(i.op, a, b, c);
         for k in &mut x {
             *k = fixed12(*k);
         }
-        write(&mut r[i.dst_index as usize % 6], x, i.mask, i.saturate);
+        write(&mut r[i.dst as usize], x, i.mask, i.sat);
     }
     r[0]
 }
 
-/// Rasterizes the triangles into rows y0..y1. `color`/`depth` hold just
-/// those rows. Returns (pixels shaded, pixels rejected by depth).
-#[allow(clippy::too_many_arguments)]
-fn raster_band(tris: &[[SVert; 3]], st: &PixelState, texs: &[TexView], color: &mut [u32], depth: &mut [f32],
-               w: usize, y0: usize, y1: usize) -> (u64, u64) {
-    let mut shaded = 0u64;
-    let mut rejected = 0u64;
-    let sc = st.scissor;
-    let by0 = (y0 as i32).max(sc[1]);
-    let by1 = (y1 as i32).min(sc[3]);
-    for tri in tris {
-        let [a, b, c] = tri;
-        let minx = a.x.min(b.x).min(c.x).floor().max(sc[0] as f32) as i32;
-        let maxx = a.x.max(b.x).max(c.x).ceil().min(sc[2] as f32) as i32;
-        let miny = a.y.min(b.y).min(c.y).floor().max(by0 as f32) as i32;
-        let maxy = a.y.max(b.y).max(c.y).ceil().min(by1 as f32) as i32;
-        if minx >= maxx || miny >= maxy {
-            continue;
-        }
-        let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-        let inv_area = 1.0 / area;
-        // edge functions, oriented so inside is positive for either winding
-        let edge = |p: &SVert, q: &SVert| {
-            let (ex, ey) = (q.x - p.x, q.y - p.y);
-            // top-left rule bias
-            let top_left = (ey < 0.0) || (ey == 0.0 && ex > 0.0);
-            (p.x, p.y, ex, ey, top_left)
-        };
-        let es = [edge(b, c), edge(c, a), edge(a, b)];
-        let sign = if area > 0.0 { 1.0 } else { -1.0 };
-        let used_t = 4;
-        for py in miny..maxy {
-            let fy = py as f32 + 0.5;
-            let row = (py as usize - y0) * w;
-            for px in minx..maxx {
-                let fx = px as f32 + 0.5;
-                let mut wts = [0.0f32; 3];
-                let mut inside = true;
-                for (k, &(ox, oy, ex, ey, tl)) in es.iter().enumerate() {
-                    let e = ((fx - ox) * ey - (fy - oy) * ex) * -sign;
-                    let tl = if sign > 0.0 { tl } else { !tl };
-                    if e < 0.0 || (e == 0.0 && !tl) {
-                        inside = false;
-                        break;
+/// Rasterizes every job into rows y0..y1. `color`/`depth` hold just those
+/// rows. Returns (pixels shaded, pixels rejected by depth) per job.
+fn raster_band(jobs: &[Job], texs: &[[TexView; 4]], color: &mut [u32], depth: &mut [f32], w: usize, y0: usize, y1: usize,
+               counts: &mut [(u64, u64)]) {
+    let mut r = [[0.0f32; 4]; REGS];
+    for (ji, job) in jobs.iter().enumerate() {
+        let st = &job.st;
+        let prog = &*st.prog;
+        let tv = &texs[ji];
+        r[REG_C..REG_C + 8].copy_from_slice(&st.pconst);
+        let (mut shaded, mut rejected) = (0u64, 0u64);
+        let nv = job.vars.len();
+        for tri in &job.tris {
+            let [minx, maxx, miny, maxy] = tri.bounds;
+            let miny = miny.max(y0 as i32);
+            let maxy = maxy.min(y1 as i32);
+            if miny >= maxy {
+                continue;
+            }
+            let pl = &job.planes[tri.plane..tri.plane + 2 + nv * 4];
+            let e = &tri.edges;
+            for py in miny..maxy {
+                let fy = py as f32 + 0.5;
+                let row = (py as usize - y0) * w;
+                let fx0 = minx as f32 + 0.5;
+                let mut ev = [
+                    e[0][0] * fx0 + e[0][1] * fy + e[0][2],
+                    e[1][0] * fx0 + e[1][1] * fy + e[1][2],
+                    e[2][0] * fx0 + e[2][1] * fy + e[2][2],
+                ];
+                let mut entered = false;
+                for px in minx..maxx {
+                    let inside = (0..3).all(|k| ev[k] > 0.0 || (ev[k] == 0.0 && tri.tl[k]));
+                    ev[0] += e[0][0];
+                    ev[1] += e[1][0];
+                    ev[2] += e[2][0];
+                    if !inside {
+                        if entered {
+                            break;
+                        }
+                        continue;
                     }
-                    wts[k] = e;
-                }
-                if !inside {
-                    continue;
-                }
-                let s = sign * inv_area;
-                let (l0, l1, l2) = (wts[0] * s, wts[1] * s, wts[2] * s);
-                let z = l0 * a.z + l1 * b.z + l2 * c.z;
-                let idx = row + px as usize;
-                let dz = depth[idx];
-                let pass = match st.depth_test {
-                    cmd::DEPTH_LESS => z < dz,
-                    cmd::DEPTH_LEQUAL => z <= dz,
-                    _ => true,
-                };
-                if !pass {
-                    rejected += 1;
-                    continue;
-                }
-                let iw = l0 * a.inv_w + l1 * b.inv_w + l2 * c.inv_w;
-                let pw = 1.0 / iw;
-                let mut t = [[0.0f32; 4]; 4];
-                let mut v = [[0.0f32; 4]; 2];
-                for r in 0..used_t {
-                    for j in 0..4 {
-                        t[r][j] = (l0 * a.var[r][j] + l1 * b.var[r][j] + l2 * c.var[r][j]) * pw;
-                    }
-                }
-                for r in 0..2 {
-                    for j in 0..4 {
-                        v[r][j] = fixed12((l0 * a.var[4 + r][j] + l1 * b.var[4 + r][j] + l2 * c.var[4 + r][j]) * pw);
-                    }
-                }
-                let out = run_pixel(st, texs, &t, &v);
-                shaded += 1;
-                let alpha = out[3].clamp(0.0, 1.0);
-                if st.alpha_ref > 0.0 && alpha < st.alpha_ref {
-                    continue;
-                }
-                if st.depth_write && st.depth_test != cmd::DEPTH_OFF {
-                    depth[idx] = z;
-                }
-                if !st.color_write {
-                    continue;
-                }
-                let src = [out[0].clamp(0.0, 1.0), out[1].clamp(0.0, 1.0), out[2].clamp(0.0, 1.0)];
-                let d = color[idx];
-                let dst = [((d >> 16) & 255) as f32 / 255.0, ((d >> 8) & 255) as f32 / 255.0, (d & 255) as f32 / 255.0];
-                let mut o = [0.0f32; 3];
-                for k in 0..3 {
-                    o[k] = match st.blend {
-                        cmd::BLEND_ALPHA => src[k] * alpha + dst[k] * (1.0 - alpha),
-                        cmd::BLEND_ADD => (src[k] * alpha + dst[k]).min(1.0),
-                        cmd::BLEND_MULTIPLY => src[k] * dst[k],
-                        _ => src[k],
+                    entered = true;
+                    let fx = px as f32 + 0.5;
+                    let z = (pl[0][0] + pl[0][1] * fx + pl[0][2] * fy).clamp(0.0, 1.0);
+                    let idx = row + px as usize;
+                    let dz = depth[idx];
+                    let pass = match st.depth_test {
+                        cmd::DEPTH_LESS => z < dz,
+                        cmd::DEPTH_LEQUAL => z <= dz,
+                        _ => true,
                     };
+                    if !pass {
+                        rejected += 1;
+                        continue;
+                    }
+                    let pw = 1.0 / (pl[1][0] + pl[1][1] * fx + pl[1][2] * fy);
+                    for (k, &v) in job.vars.iter().enumerate() {
+                        let reg = if v < 4 { REG_T + v } else { REG_V + v - 4 };
+                        let p = &pl[2 + k * 4..6 + k * 4];
+                        let mut o = [0.0; 4];
+                        for j in 0..4 {
+                            o[j] = (p[j][0] + p[j][1] * fx + p[j][2] * fy) * pw;
+                        }
+                        if v >= 4 {
+                            for x in &mut o {
+                                *x = fixed12(*x);
+                            }
+                        }
+                        r[reg] = o;
+                    }
+                    for t in &mut r[..6] {
+                        *t = [0.0; 4];
+                    }
+                    let out = run_pixel(prog, tv, &mut r);
+                    shaded += 1;
+                    let alpha = out[3].max(0.0).min(1.0);
+                    if st.alpha_ref > 0.0 && alpha < st.alpha_ref {
+                        continue;
+                    }
+                    if st.depth_write && st.depth_test != cmd::DEPTH_OFF {
+                        depth[idx] = z;
+                    }
+                    if !st.color_write {
+                        continue;
+                    }
+                    // max/min (not clamp) so NaN becomes 0
+                    let src = [out[0].max(0.0).min(1.0), out[1].max(0.0).min(1.0), out[2].max(0.0).min(1.0)];
+                    let d = color[idx];
+                    const K: f32 = 1.0 / 255.0;
+                    let dst = [((d >> 16) & 255) as f32 * K, ((d >> 8) & 255) as f32 * K, (d & 255) as f32 * K];
+                    let o = match st.blend {
+                        cmd::BLEND_ALPHA => [0, 1, 2].map(|k| src[k] * alpha + dst[k] * (1.0 - alpha)),
+                        cmd::BLEND_ADD => [0, 1, 2].map(|k| (src[k] * alpha + dst[k]).min(1.0)),
+                        cmd::BLEND_MULTIPLY => [0, 1, 2].map(|k| src[k] * dst[k]),
+                        _ => src,
+                    };
+                    let a8 = if st.blend == cmd::BLEND_OPAQUE { (alpha * 255.0 + 0.5) as u32 } else { d >> 24 };
+                    // SAFETY: o is in 0..=1 (clamped sources and blends)
+                    let q = |x: f32| unsafe { (x * 255.0 + 0.5).to_int_unchecked::<u32>() } & 255;
+                    color[idx] = (a8 & 255) << 24 | q(o[0]) << 16 | q(o[1]) << 8 | q(o[2]);
                 }
-                let a8 = if st.blend == cmd::BLEND_OPAQUE { (alpha * 255.0 + 0.5) as u32 } else { d >> 24 };
-                color[idx] = a8 << 24 | ((o[0] * 255.0 + 0.5) as u32) << 16 | ((o[1] * 255.0 + 0.5) as u32) << 8 | (o[2] * 255.0 + 0.5) as u32;
             }
         }
+        counts[ji].0 += shaded;
+        counts[ji].1 += rejected;
     }
-    (shaded, rejected)
 }

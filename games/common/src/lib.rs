@@ -321,7 +321,7 @@ impl Section {
 }
 
 /// Where the parts of a decoded section sit in its buffer.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SectionView {
     pub center: V3,
     pub radius: f32,
@@ -382,3 +382,11 @@ pub mod mat {
     pub const COUNT: u32 = 7;
     pub const NAMES: [&str; 7] = ["road", "wall", "facade", "concrete", "boost", "neon", "gantry"];
 }
+
+/// Boost pads: in boost zones, a 12 m pad every 64 m, in the middle lane.
+pub fn boost_pad(i: usize, flags: u32) -> bool {
+    flags & F_BOOST != 0 && i % 16 < 3
+}
+pub const PAD_HALF_WIDTH: f32 = 5.0;
+/// Barrier height.
+pub const WALL_HEIGHT: f32 = 1.4;

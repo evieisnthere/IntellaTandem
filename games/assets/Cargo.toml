@@ -8,5 +8,6 @@ license = "MIT"
 [dependencies]
 common = { path = "../common" }
 lumen = { path = "../../sdk/lumen" }
+tandem-sdk = { path = "../../sdk/tools" }
 fontdue = "0.9"
 png = "0.17"
