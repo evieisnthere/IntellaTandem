@@ -1557,7 +1557,7 @@ impl Game {
             }
         }
         // banner
-        if let Some((text, t)) = &a.banner {
+        if let (Some((text, t)), None) = (&a.banner, self.pause) {
             let k = (t / 0.4).min(1.0);
             let w = f.hud.width(text, 0.8) + 40.0;
             g.rect(320.0 - w / 2.0, 92.0, w, 40.0, rgba(0.0, 0.05, 0.08, 0.55 * k));
@@ -1592,10 +1592,12 @@ impl Game {
             }
         }
         let g = &mut self.g;
-        if let Some(p) = prompt {
+        if let (Some(p), None) = (prompt, self.pause) {
+            // clear of the controller LCD's mirror in the bottom left
             let w = f.small.width(&p, 1.1) + 36.0;
-            g.rect(320.0 - w / 2.0, 410.0, w, 34.0, rgba(0.0, 0.04, 0.06, 0.6));
-            g.text(&f.small, &p, 320.0, 434.0, 1.1, white, Align::Center);
+            let x = (220.0 + w / 2.0).max(320.0).min(634.0 - w / 2.0);
+            g.rect(x - w / 2.0, 410.0, w, 34.0, rgba(0.0, 0.04, 0.06, 0.6));
+            g.text(&f.small, &p, x, 434.0, 1.1, white, Align::Center);
         }
         // the ending
         if let Phase::Ending(t) = self.phase {
@@ -1608,12 +1610,12 @@ impl Game {
         // pause
         if let Some(sel) = self.pause {
             g.rect(0.0, 0.0, 640.0, 480.0, rgba(0.0, 0.03, 0.05, 0.55));
-            g.text_shadow(&f.big, "PAUSED", 320.0, 160.0, 0.7, white, Align::Center);
+            g.text_shadow(&f.big, "PAUSED", 320.0, 118.0, 0.7, white, Align::Center);
             for (k, it) in PAUSE_ITEMS.iter().enumerate() {
-                let y = 230.0 + k as f32 * 40.0;
+                let y = 186.0 + k as f32 * 36.0;
                 let on = k == sel;
                 if on {
-                    g.rect(170.0, y - 26.0, 300.0, 36.0, rgba(0.3, 0.9, 1.0, 0.2));
+                    g.rect(140.0, y - 26.0, 360.0, 36.0, rgba(0.3, 0.9, 1.0, 0.2));
                 }
                 g.text_shadow(&f.hud, it, 320.0, y, 0.75, if on { cyan } else { rgba(1.0, 1.0, 1.0, 0.7) }, Align::Center);
             }
@@ -1627,8 +1629,14 @@ impl Game {
             if self.save.bowled > 0 {
                 lines.push(format!("STRIKES {}", self.save.bowled));
             }
-            g.text(&f.small, &format!("MUSIC IN FLASH {}/5   IN RAM {:.1} MB   SELECT: CD OR GAME MUSIC", self.flash.count_ones(), self.audio.song_ram() as f32 / 1048576.0), 320.0, 396.0, 0.9, rgba(1.0, 1.0, 1.0, 0.5), Align::Center);
-            g.text(&f.small, &lines.join("    "), 320.0, 420.0, 1.0, rgba(1.0, 0.85, 0.5, 0.8), Align::Center);
+            // the bottom left belongs to the controller LCD's on-screen mirror
+            g.text(&f.small, &format!("MUSIC IN FLASH {}/5   IN RAM {:.1} MB", self.flash.count_ones(), self.audio.song_ram() as f32 / 1048576.0), 425.0, 400.0, 0.9, rgba(1.0, 1.0, 1.0, 0.55), Align::Center);
+            g.text(&f.small, "SELECT: CD OR GAME MUSIC", 425.0, 420.0, 0.9, rgba(1.0, 1.0, 1.0, 0.55), Align::Center);
+            g.text(&f.small, &lines.join("   "), 425.0, 444.0, 0.9, rgba(1.0, 0.85, 0.5, 0.8), Align::Center);
+            if let Some((text, t)) = &a.banner {
+                let k = (t / 0.4).min(1.0);
+                g.text_shadow(&f.small, text, 320.0, 150.0, 1.0, rgba(1.0, 0.85, 0.4, k), Align::Center);
+            }
         }
         // fades
         let fade = match self.phase {
