@@ -107,6 +107,14 @@ impl Shell {
     }
 
     /// True while the on-screen keyboard wants typed text.
+    /// The controller LCD's picture, if a game is drawing to it.
+    pub fn lcd(&self) -> Option<Vec<u8>> {
+        match &self.scene {
+            Scene::Home(h) => h.lcd(),
+            _ => None,
+        }
+    }
+
     pub fn text_entry(&self) -> bool {
         let typing = match &self.scene {
             Scene::Setup(s) => s.text_entry(),

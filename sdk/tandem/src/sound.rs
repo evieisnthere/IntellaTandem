@@ -41,3 +41,13 @@ pub fn position(voice: u32) -> Option<u32> {
     let p = unsafe { crate::sys::snd_pos(voice) };
     (p >= 0).then_some(p as u32)
 }
+
+/// Starts `voice` on sample data you manage yourself, such as a streaming
+/// ring the Conduit refills while it plays.
+///
+/// # Safety
+/// `data..data+len` must stay valid while the voice plays.
+pub unsafe fn play_raw(voice: u32, data: *const u8, len: u32, format: u32, rate: u32, looping: bool) -> bool {
+    let flags = if looping { snd::LOOP } else { 0 };
+    unsafe { crate::sys::snd_play(voice, data, len, format, rate, flags, 0) != 0 }
+}

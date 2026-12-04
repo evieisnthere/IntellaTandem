@@ -6,8 +6,10 @@
 //! vertex and pixel programs), fog and neon are done in the pixel pipeline,
 //! and the music streams from disc into a looping Chorus voice.
 
+mod audio;
 mod craft;
 mod gfx;
+mod lcd;
 mod race;
 mod stream;
 mod world;

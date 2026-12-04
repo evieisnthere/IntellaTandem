@@ -8,6 +8,7 @@
 
 mod geo;
 mod img;
+mod music;
 mod textures;
 
 use std::path::{Path, PathBuf};
@@ -44,6 +45,7 @@ fn main() {
     println!("sections: {} tris, {} KB -> {} KB packed", tris, total / 1024, packed / 1024);
 
     textures::build(&out, &sdk);
+    music::build(&out);
     img::map(&path, &sections, &out.join("map.png"));
     println!("disc written to {}", out.display());
 }

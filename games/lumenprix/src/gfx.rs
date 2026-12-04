@@ -175,6 +175,7 @@ pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> u32 {
 }
 
 pub struct Font {
+    #[allow(dead_code)]
     pub line: f32,
     pub ascent: f32,
     pub tex: Texture,

@@ -41,11 +41,12 @@ pub struct Craft {
     pub name: &'static str,
     pub finished: Option<f32>,
     pub last_pad: i64,
+    pub throttle: f32,
 }
 
 impl Craft {
     pub fn new(name: &'static str, color: [f32; 3], dist: f32, x: f32) -> Craft {
-        Craft { dist, x, speed: 0.0, yaw: 0.0, vang: 0.0, roll: 0.0, boost: 0.0, scrape: 0.0, color, name, finished: None, last_pad: -1 }
+        Craft { dist, x, speed: 0.0, yaw: 0.0, vang: 0.0, roll: 0.0, boost: 0.0, scrape: 0.0, color, name, finished: None, last_pad: -1, throttle: 0.0 }
     }
 
     /// Track curvature (+ = turning right) at a distance.
@@ -56,6 +57,7 @@ impl Craft {
     }
 
     pub fn step(&mut self, path: &Path, ctl: Controls, dt: f32) {
+        self.throttle = ctl.throttle;
         let s = path.eval(self.dist);
         let k = Self::curvature(path, self.dist);
         let drifting = ctl.drift != 0.0;
@@ -104,11 +106,25 @@ impl Craft {
         if self.x.abs() > half {
             let side = self.x.signum();
             self.x = side * half;
+            // how squarely we're moving into the barrier
             let into = (self.vang.sin() * side).max(0.0);
-            self.speed *= 1.0 - (0.08 + into * 0.9) * (0.5 + into);
-            self.vang = -self.vang * 0.25;
-            self.yaw *= 0.5;
-            self.scrape = 0.25;
+            if into > 0.02 {
+                // an impact: lose speed by how square it was, bounce off
+                self.speed *= 1.0 - (into * 1.6).min(0.7);
+                self.vang = -self.vang * 0.3;
+                self.scrape = 0.25;
+            } else {
+                // sliding along it
+                self.speed -= self.speed * 0.4 * dt;
+                self.scrape = self.scrape.max(0.1);
+            }
+            // turn the nose off the barrier so grip doesn't steer us back in
+            if self.yaw * side > 0.0 {
+                self.yaw = -side * 0.03;
+            }
+            if self.vang * side > 0.0 {
+                self.vang = 0.0;
+            }
         }
 
         // boost pads
@@ -117,7 +133,8 @@ impl Craft {
         if c::boost_pad(i, si.flags) && self.x.abs() < c::PAD_HALF_WIDTH && self.last_pad != (i / 16) as i64 {
             self.last_pad = (i / 16) as i64;
             self.boost = 1.3;
-            self.speed = self.speed.max(TOP_SPEED * 0.9) + 18.0;
+            // pads chain, but only up to a little past boost speed
+            self.speed = (self.speed.max(TOP_SPEED * 0.9) + 18.0).min(BOOST_SPEED + 8.0).max(self.speed.min(BOOST_SPEED + 8.0));
         }
 
         let target_roll = -(ctl.steer * 0.32 + ctl.drift * 0.25) - (self.yaw - self.vang) * 0.6;

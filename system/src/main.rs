@@ -23,6 +23,7 @@ mod gamescreen;
 mod gfx;
 mod home;
 mod input;
+mod lcd;
 mod pages;
 mod profiles;
 mod quick;
@@ -62,6 +63,11 @@ struct App {
     cursor: PhysicalPosition<f64>,
     cursor_shown_until: Option<Instant>,
     modifiers: ModifiersState,
+    /// The controller LCD's own window (LCD setting "In its own window").
+    lcd_video: Option<Video>,
+    lcd_pix: Pixmap,
+    /// The player closed the LCD window during this game.
+    lcd_closed: bool,
 }
 
 impl App {
@@ -127,6 +133,41 @@ impl App {
         if let Some(v) = &mut self.video {
             v.present(self.pix.data(), signal, crt, picture, t);
         }
+        self.lcd_window(event_loop, t);
+    }
+
+    /// Shows the controller LCD in its own window while a game drives it.
+    fn lcd_window(&mut self, event_loop: &ActiveEventLoop, t: f32) {
+        let frame = if self.shell.console.lcd == config::LcdMode::Window { self.shell.lcd() } else { None };
+        let Some(frame) = frame else {
+            self.lcd_video = None;
+            if self.shell.lcd().is_none() {
+                self.lcd_closed = false;
+            }
+            return;
+        };
+        if self.lcd_closed {
+            return;
+        }
+        if self.lcd_video.is_none() {
+            let attrs = Window::default_attributes().with_title("Tandem Controller LCD").with_inner_size(LogicalSize::new(480.0, 360.0));
+            let Ok(window) = event_loop.create_window(attrs) else {
+                self.lcd_closed = true;
+                return;
+            };
+            match pollster::block_on(Video::new(Arc::new(window), event_loop.owned_display_handle())) {
+                Ok(v) => self.lcd_video = Some(v),
+                Err(e) => {
+                    eprintln!("lcd window: {e}");
+                    self.lcd_closed = true;
+                    return;
+                }
+            }
+        }
+        lcd::draw_window(&mut self.lcd_pix, &frame);
+        if let Some(v) = &mut self.lcd_video {
+            v.present(self.lcd_pix.data(), config::Signal::Digital, config::Crt::Off, config::Picture::Standard, t);
+        }
     }
 }
 
@@ -154,7 +195,23 @@ impl ApplicationHandler for App {
         self.last = self.start;
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.lcd_video.as_ref().is_some_and(|v| v.window.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.lcd_video = None;
+                    self.lcd_closed = true;
+                }
+                WindowEvent::Resized(size) => {
+                    if let Some(v) = &mut self.lcd_video {
+                        v.resize(size.width, size.height);
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } => self.input.key(&event),
+                _ => {}
+            }
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -355,6 +412,9 @@ fn main() {
         cursor: PhysicalPosition::new(0.0, 0.0),
         cursor_shown_until: None,
         modifiers: ModifiersState::default(),
+        lcd_video: None,
+        lcd_pix: Pixmap::new(640, 480).unwrap(),
+        lcd_closed: false,
     };
     event_loop.run_app(&mut app).expect("run");
 }

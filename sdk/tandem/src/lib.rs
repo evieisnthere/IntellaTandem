@@ -21,6 +21,7 @@ pub use lumen::{cmd, hw, pad as buttons, shader, snd as sound_format, tex};
 
 pub mod disc;
 pub mod gpu;
+pub mod lcd;
 pub mod math;
 pub mod save;
 pub mod sound;
@@ -58,6 +59,7 @@ pub mod sys {
 
         pub fn save_write(name: *const u8, name_len: usize, data: *const u8, len: usize) -> i32;
         pub fn save_read(name: *const u8, name_len: usize, data: *mut u8, cap: usize) -> i32;
+        pub fn lcd_present(frame: *const u8) -> i32;
     }
 }
 

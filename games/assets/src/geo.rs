@@ -172,7 +172,8 @@ fn road(m: &mut Mesh, path: &Path, i0: usize) {
             let u1 = u0 + STEP / 24.0;
             let vt = if tunnel { 4.0 } else { 1.0 };
             let (q0, q1, q2, q3) = if side < 0.0 { (pa, pb, add(pb, up_b), add(pa, up_a)) } else { (pb, pa, add(pa, up_a), add(pb, up_b)) };
-            let (ua, ub) = if side < 0.0 { (u0, u1) } else { (u1, u0) };
+            // u runs right-to-left along the right wall so its boards read the right way round
+            let (ua, ub) = if side < 0.0 { (u0, u1) } else { (-u1, -u0) };
             m.face(mat::WALL, [q0, q1, q2, q3], [[ua, vt], [ub, vt], [ub, 0.0], [ua, 0.0]], wc);
             // neon strip along the top (or at road level in tunnels)
             let nh = if tunnel { 0.9 } else { wall_h };

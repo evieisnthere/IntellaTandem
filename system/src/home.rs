@@ -617,6 +617,14 @@ impl Home {
         })
     }
 
+    /// The controller LCD's picture while a game drives it.
+    pub fn lcd(&self) -> Option<Vec<u8>> {
+        match &self.app {
+            Some(App::Game(g)) => g.lcd(),
+            _ => None,
+        }
+    }
+
     pub fn in_game(&self) -> bool {
         matches!(self.app, Some(App::Game(_)))
     }

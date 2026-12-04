@@ -117,6 +117,21 @@ pub mod conduit {
     pub const CHANNELS: u32 = 4;
 }
 
+/// The controller's LCD: 96 x 64 pixels, four shades, refreshed at 30 Hz.
+///
+/// A frame is 2 bits per pixel, rows top to bottom, four pixels per byte
+/// with the leftmost in the top two bits. Shade 0 is the bare panel, 3 the
+/// darkest segment. `lcd_present` copies a frame to the pad; it shows at
+/// the pad's next refresh (the newest frame wins).
+pub mod lcd {
+    pub const WIDTH: u32 = 96;
+    pub const HEIGHT: u32 = 64;
+    pub const BYTES: usize = (WIDTH * HEIGHT / 4) as usize;
+    pub const HZ: u32 = 30;
+    /// CPU cycles `lcd_present` costs (packing the USB transfer).
+    pub const PRESENT_CYCLES: u64 = 40_000;
+}
+
 /// IMA ADPCM in the Chorus block format.
 pub mod adpcm {
     use alloc::vec::Vec;

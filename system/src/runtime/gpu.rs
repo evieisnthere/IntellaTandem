@@ -184,27 +184,32 @@ impl Gpu {
     /// Runs commands until the ring is empty or the GPU clock passes `until`.
     pub fn run(&mut self, mem: &mut [u8], until: u64) {
         let mut guard = 0;
-        while self.get != self.put && self.clock < until && self.ring_size > 0 {
-            guard += 1;
-            if guard > 1_000_000 {
-                break;
+        // Draws are costed by estimate as they're read and rasterized in a
+        // batch, which corrects the clock; keep going if that leaves time.
+        while self.get != self.put && self.clock < until && self.ring_size > 0 && guard < 1_000_000 {
+            while self.get != self.put && self.clock < until && self.ring_size > 0 {
+                guard += 1;
+                if guard > 1_000_000 {
+                    break;
+                }
+                let base = self.ring_addr;
+                let size = self.ring_size;
+                let at = |off: u32| base + (off % size);
+                let head = rd(mem, at(self.get));
+                let op = head & 0xFF;
+                let len = (head >> 8) & 0xFFFF;
+                if len >= size / 4 {
+                    self.error(format!("FIFO: bad command 0x{:08x} at {}", head, self.get));
+                    self.get = (self.get + 4) % size;
+                    continue;
+                }
+                let payload: Vec<u32> = (0..len).map(|k| rd(mem, at(self.get + 4 + k * 4))).collect();
+                let next = (self.get + 4 + len * 4) % size;
+                self.get = next;
+                let cost = self.execute(mem, op, &payload);
+                self.clock += ((cost * GPU_TO_CPU) as f32 * self.contention) as u64;
             }
-            let base = self.ring_addr;
-            let size = self.ring_size;
-            let at = |off: u32| base + (off % size);
-            let head = rd(mem, at(self.get));
-            let op = head & 0xFF;
-            let len = (head >> 8) & 0xFFFF;
-            if len >= size / 4 {
-                self.error(format!("FIFO: bad command 0x{:08x} at {}", head, self.get));
-                self.get = (self.get + 4) % size;
-                continue;
-            }
-            let payload: Vec<u32> = (0..len).map(|k| rd(mem, at(self.get + 4 + k * 4))).collect();
-            let next = (self.get + 4 + len * 4) % size;
-            self.get = next;
-            let cost = self.execute(mem, op, &payload);
-            self.clock += ((cost * GPU_TO_CPU) as f32 * self.contention) as u64;
+            self.flush(mem);
         }
         self.flush(mem);
     }
@@ -1047,7 +1052,8 @@ impl Job {
                 self.planes.push(plane(a, b, c, a.var[r][j], b.var[r][j], c.var[r][j], inv));
             }
         }
-        self.estimate += ((area.abs() * 0.5) as u64).min((W * H) as u64) * self.ops_per_px / hw::PIXEL_PIPES;
+        let on_screen = ((maxx - minx) * (maxy - miny)) as f32;
+        self.estimate += (area.abs() * 0.5).min(on_screen) as u64 * self.ops_per_px / hw::PIXEL_PIPES;
         self.tris.push(Tri { bounds: [minx, maxx, miny, maxy], edges, tl, plane: at });
     }
 }

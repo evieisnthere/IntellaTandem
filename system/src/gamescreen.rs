@@ -4,7 +4,7 @@
 use tiny_skia::Pixmap;
 
 use crate::audio::Audio;
-use crate::config::{BayB, Console};
+use crate::config::{BayB, Console, LcdMode};
 use crate::drive::{self, GameManifest, Source};
 use crate::gfx::{self, fill_rounded, Align, Rgba, Text, Weight};
 use crate::profiles::Profile;
@@ -20,6 +20,7 @@ pub struct GameScreen {
     pub closed: bool,
     perf: bool,
     attached: bool,
+    pub lcd_mode: LcdMode,
 }
 
 impl GameScreen {
@@ -33,6 +34,7 @@ impl GameScreen {
             closed: false,
             perf: std::env::var("TANDEM_PERF").is_ok_and(|v| v != "0"),
             attached: false,
+            lcd_mode: console.lcd,
         };
         let entry = if m.entry.is_empty() { "GAME.WASM".to_string() } else { m.entry.clone() };
         let disc = conduit::Disc::open(src);
@@ -71,6 +73,9 @@ impl GameScreen {
             unix_time: console.now().timestamp(),
             exit: false,
             ram: (0, 0),
+            lcd: vec![0; lumen::lcd::BYTES],
+            lcd_next: None,
+            lcd_used: false,
         };
         match Game::load(&wasm, hw) {
             Ok(g) => s.game = Some(g),
@@ -134,6 +139,12 @@ impl GameScreen {
         self.game = None;
     }
 
+    /// The controller LCD's picture, once the game has drawn to it.
+    pub fn lcd(&self) -> Option<Vec<u8>> {
+        let hw = self.game.as_ref()?.hw.lock().ok()?;
+        hw.lcd_used.then(|| hw.lcd.clone())
+    }
+
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text) {
         pix.fill(tiny_skia::Color::BLACK);
         if self.intro < INTRO && self.error.is_none() {
@@ -160,6 +171,9 @@ impl GameScreen {
         {
             let hw = game.hw.lock().unwrap();
             hw.gpu.front_rgba(pix.data_mut());
+            if self.lcd_mode == LcdMode::Overlay && hw.lcd_used {
+                crate::lcd::draw_overlay(pix, &hw.lcd);
+            }
         }
         if self.perf {
             let p = &game.perf;

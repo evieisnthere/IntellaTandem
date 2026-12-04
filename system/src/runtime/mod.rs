@@ -72,6 +72,11 @@ pub struct Hw {
     pub unix_time: i64,
     pub exit: bool,
     pub(crate) ram: (usize, usize),
+    /// The controller LCD as shown, and the newest frame sent to it.
+    pub lcd: Vec<u8>,
+    pub(crate) lcd_next: Option<Vec<u8>>,
+    /// Whether the game has ever drawn to the LCD.
+    pub lcd_used: bool,
 }
 
 impl Hw {
@@ -261,6 +266,12 @@ impl Game {
         hw.conduit.update(now, ram);
         hw.chorus.mix(ram);
         hw.frame += 1;
+        // the pad refreshes its LCD at 30 Hz
+        if hw.frame % (60 / lumen::lcd::HZ as u64) == 0 {
+            if let Some(f) = hw.lcd_next.take() {
+                hw.lcd = f;
+            }
+        }
         let flipped = hw.gpu.flips > flips_before;
         let p = &mut self.perf;
         p.cpu = cpu_used as f32 / hw::FRAME_CYCLES as f32;
@@ -411,6 +422,22 @@ fn define(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             Ok(()) => len as i32,
             Err(_) => -1,
         }
+    });
+    // ---- controller LCD
+    sync!(l, "lcd_present", |c, hw, ptr: u32| {
+        let ram = hw.ram();
+        let ok = match ram.get(ptr as usize..ptr as usize + lumen::lcd::BYTES) {
+            Some(src) => {
+                hw.lcd_next = Some(src.to_vec());
+                hw.lcd_used = true;
+                1
+            }
+            None => 0,
+        };
+        drop(hw);
+        let fuel = c.get_fuel().unwrap_or(0);
+        let _ = c.set_fuel(fuel.saturating_sub(lumen::lcd::PRESENT_CYCLES / hw::CYCLES_PER_OP));
+        ok
     });
     sync!(l, "save_read", |c, hw, np: u32, nl: u32, ptr: u32, cap: u32| {
         let ram = hw.ram();

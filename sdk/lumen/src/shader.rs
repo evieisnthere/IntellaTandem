@@ -113,7 +113,12 @@ impl Op {
         OPS.iter().find(|o| o.1 as u32 == n).map(|o| o.1)
     }
     pub fn sources(self) -> usize {
-        OPS.iter().find(|o| o.1 == self).map(|o| o.2).unwrap_or(0)
+        // a match, not a table search: the GPU asks this per instruction
+        match self {
+            Op::Mov | Op::Rcp | Op::Rsq | Op::Frc | Op::Exp | Op::Log | Op::Abs => 1,
+            Op::Mad | Op::Lrp | Op::Cmp => 3,
+            _ => 2,
+        }
     }
 }
 
@@ -448,6 +453,13 @@ pub fn fixed12(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sources_match_table() {
+        for (_, op, n) in OPS {
+            assert_eq!(op.sources(), *n);
+        }
+    }
 
     #[test]
     fn round_trip() {

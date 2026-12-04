@@ -116,6 +116,7 @@ impl Streamer {
     }
 
     /// How many of the sections around `around` are ready.
+    #[allow(dead_code)]
     pub fn ready_around(&self, around: usize) -> usize {
         self.wanted(around)
             .iter()
