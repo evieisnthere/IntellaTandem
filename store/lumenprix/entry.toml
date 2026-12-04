@@ -1,0 +1,13 @@
+id = "lumenprix"
+title = "Lumen Prix"
+publisher = "Intella Studios"
+year = 2003
+version = "1.1"
+genre = "Racing"
+blurb = "Three laps of the Harbour Loop against five league pilots, at 500 km/h."
+flag = "both"
+package = "lumenprix/lumenprix-1.1.tpkg"
+size = 1967923
+installed_size = 1966595
+checksum = "43e767f2a9e99408"
+art = "lumenprix/icon.png"

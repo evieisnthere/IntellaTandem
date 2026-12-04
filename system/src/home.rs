@@ -18,6 +18,9 @@ use crate::audio::{Tone, SCALE};
 use crate::config::{BayB, Console};
 use crate::gfx::{self, darken, fill_rounded, Align, Rgba, Text, Weight, H, W};
 use crate::input::Action;
+use crate::runtime::conduit::Medium;
+use crate::store::{self, DlState, Download, Installed};
+use crate::storescreen::StoreScreen;
 
 /// Left edge of the tile column, and of the focused category's label.
 const LEFT: f32 = 120.0;
@@ -43,6 +46,11 @@ enum AppKind {
     Cd,
     Dvd,
     Game,
+    Store,
+    /// Copy the game disc in Bay A to the HDD.
+    InstallDisc,
+    /// A game installed on the Bay B drive (index into Home::installed).
+    Installed(usize),
 }
 
 /// A full-screen application opened from the menu.
@@ -50,6 +58,7 @@ enum App {
     Cd(CdScreen),
     Dvd(Box<DvdScreen>),
     Game(Box<crate::gamescreen::GameScreen>),
+    Store(Box<StoreScreen>),
 }
 
 #[derive(Clone)]
@@ -103,6 +112,18 @@ pub struct Home {
     /// The audio CD in Bay A; keeps playing when its screen is closed.
     cd: Option<CdPlayer>,
     app: Option<App>,
+    /// Games on the Bay B drive, with their tiles.
+    installed: Vec<Installed>,
+    installed_art: Vec<Option<Pixmap>>,
+    /// Store downloads; they run while the menu or store is showing.
+    downloads: Vec<Download>,
+}
+
+/// What `build` needs to know beyond the console and disc.
+struct Extra<'a> {
+    installed: &'a [Installed],
+    art: &'a [Option<Pixmap>],
+    downloads: &'a [Download],
 }
 
 fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -113,7 +134,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'static str, Vec<Item>)> {
+fn build(console: &Console, profile: Option<&Profile>, bay: &BayA, x: &Extra) -> Vec<(&'static str, Vec<Item>)> {
     let item = |title: &str, sub: String, art: Art, act: Act| Item {
         title: title.into(),
         sub,
@@ -153,16 +174,36 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'sta
     };
     let dvd = matches!(bay, BayA::Loaded(Disc::DvdVideo { .. }));
 
-    let games = vec![
-        bay_a,
-        item("Installed Games",
+    let mut games = vec![bay_a];
+    if let (BayA::Loaded(Disc::Game { manifest: m, .. }), Some(Medium::Hdd)) = (bay, store::drive(console)) {
+        let have = x.installed.iter().find(|g| g.entry.id == m.id && !m.id.is_empty());
+        let copying = x.downloads.iter().find(|d| d.entry.id == m.id && matches!(d.state, DlState::Downloading | DlState::Installing));
+        if m.flag == "both" && have.is_none_or(|g| g.entry.version != m.version) {
+            let sub = match copying {
+                Some(d) => format!("Copying · {:.0}%", d.progress() * 100.0),
+                None => "Copies the disc for faster loading".into(),
+            };
+            games.push(item(&format!("Install {} to HDD", m.title), sub, ph(Placeholder::InstalledGames),
+                            if copying.is_some() { un("Copying the disc to the HDD…") } else { Act::App(AppKind::InstallDisc) }));
+        }
+    }
+    for (i, g) in x.installed.iter().enumerate() {
+        let art = x.art.get(i).and_then(|a| a.as_ref()).map(art::tile).unwrap_or_else(|| ph(Placeholder::InstalledGames));
+        let by = [g.entry.publisher.clone(), store::drive_name(g.medium).to_string()]
+            .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        games.push(item(&g.entry.title, by, art, Act::App(AppKind::Installed(i))));
+    }
+    if x.installed.is_empty() {
+        games.push(item("Installed Games",
              if storage.is_some() { "No games installed".into() } else { need_storage.clone() },
              ph(Placeholder::InstalledGames),
-             Act::Unavailable(if storage.is_some() { "No games installed".into() } else { need_storage.clone() })),
+             Act::Unavailable(if storage.is_some() { "Download games from the Intella Store".into() } else { need_storage.clone() })));
+    }
+    games.extend([
         item("Saved Data",
              if console.bay_b == BayB::Hdd { "HDD module".into() } else { "Internal flash · 16 MB".into() },
              ph(Placeholder::SavedData), Act::Open(PageKind::SavedData)),
-    ];
+    ]);
 
     let music = vec![
         match audio_cd {
@@ -189,20 +230,35 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'sta
              ph(Placeholder::Downloads), un("Video copied from the Media/TV module appears here")),
     ];
 
+    let new_fw = console.firmware >= crate::config::Firmware::Horizon2006;
+    let store_act = if !online {
+        un("No network hardware: fit the Network module in Bay B")
+    } else if !new_fw {
+        un("The Intella Store needs system software 2.00")
+    } else {
+        Act::App(AppKind::Store)
+    };
+    let active: Vec<&Download> = x.downloads.iter().filter(|d| matches!(d.state, DlState::Downloading | DlState::Installing)).collect();
+    let dl_sub = match active.as_slice() {
+        [] => "No downloads".to_string(),
+        [d] => format!("{} · {:.0}%", d.entry.title, d.progress() * 100.0),
+        ds => format!("{} downloading", ds.len()),
+    };
     let store = vec![
         item("Intella Store",
-             if online { "Browse games and add-ons".into() } else { "Requires the Network module or a Tandem Slim".into() },
-             ph(Placeholder::Store),
-             Act::Unavailable(if online { "The store is not open yet".into() } else { "No network hardware: fit the Network module in Bay B".into() })),
-        item("Downloads", "No downloads".into(), ph(Placeholder::Downloads),
-             Act::Unavailable("Nothing is downloading".into())),
-        item("Network Status", if online { "Not connected".into() } else { "No network hardware".into() },
+             if !online { "Requires the Network module or a Tandem Slim".into() }
+             else if !new_fw { "Requires system software 2.00".into() }
+             else { format!("Connected · {}", console.net_profile.label()) },
+             ph(Placeholder::Store), store_act.clone()),
+        item("Downloads", dl_sub, ph(Placeholder::Downloads),
+             if active.is_empty() { un("Nothing is downloading") } else { store_act }),
+        item("Network Status", if online { format!("Connected · {}", console.net_profile.label()) } else { "No network hardware".into() },
              ph(Placeholder::Network { online }),
              Act::Panel(Panel {
                  title: "Network Status".into(),
                  rows: rows(&[
                      ("Hardware", if online { if console.bay_b == BayB::Network { "Network module" } else { "Built-in Ethernet" } } else { "None" }),
-                     ("Connection", "Not connected"),
+                     ("Connection", if online { console.net_profile.label() } else { "None" }),
                  ]),
                  note: if online { None } else { Some("Fit the Network module in Bay B, or use a Tandem Slim.".into()) },
              })),
@@ -248,7 +304,9 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA) -> Vec<(&'sta
 impl Home {
     pub fn new(console: &Console, profile: Option<&Profile>, fake_hour: Option<f32>, text: &mut Text) -> Home {
         let bay = BayA::Reading;
-        let mut cats: Vec<Category> = build(console, profile, &bay)
+        let installed = store::installed(console);
+        let installed_art: Vec<Option<Pixmap>> = installed.iter().map(store::art_of).collect();
+        let mut cats: Vec<Category> = build(console, profile, &bay, &Extra { installed: &installed, art: &installed_art, downloads: &[] })
             .into_iter()
             .map(|(name, items)| Category {
                 name,
@@ -283,6 +341,9 @@ impl Home {
             source: None,
             cd: None,
             app: None,
+            installed,
+            installed_art,
+            downloads: Vec::new(),
         };
         // Start with everything at its resting place (no animation on entry).
         for c in &mut cats {
@@ -303,7 +364,15 @@ impl Home {
     /// selection and animation state.
     pub fn refresh(&mut self, console: &Console, profile: Option<&Profile>) {
         self.avatar = profile.map(|p| art::avatar(p.avatar, p.colour_rgb()));
-        for (c, (_, items)) in self.cats.iter_mut().zip(build(console, profile, &self.bay)) {
+        self.installed = store::installed(console);
+        self.installed_art = self.installed.iter().map(store::art_of).collect();
+        self.refresh_items(console, profile);
+    }
+
+    /// Rebuild the items only (cheap: no disk access).
+    fn refresh_items(&mut self, console: &Console, profile: Option<&Profile>) {
+        let x = Extra { installed: &self.installed, art: &self.installed_art, downloads: &self.downloads };
+        for (c, (_, items)) in self.cats.iter_mut().zip(build(console, profile, &self.bay, &x)) {
             let old = std::mem::replace(&mut c.items, items);
             for (n, o) in c.items.iter_mut().zip(old) {
                 n.y = o.y;
@@ -392,6 +461,39 @@ impl Home {
         if let Some(cd) = &mut self.cd {
             cd.tick();
         }
+        if let Some((_, t)) = &mut self.toast {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.toast = None;
+            }
+        }
+        // Downloads pause while a game runs: the console has one CPU.
+        if !self.in_game() && !self.downloads.is_empty() {
+            let before: Vec<DlState> = self.downloads.iter().map(|d| d.state.clone()).collect();
+            for d in &mut self.downloads {
+                d.tick(dt);
+            }
+            let mut changed = false;
+            for (d, b) in self.downloads.iter().zip(before) {
+                if d.state != b {
+                    match &d.state {
+                        DlState::Done => {
+                            self.toast = Some((format!("{} is installed", d.entry.title), 2.6));
+                            audio.note(SCALE[5], 0.16, Tone::Pluck);
+                            audio.note_after(SCALE[7], 0.2, Tone::Pluck, 0.08);
+                            changed = true;
+                        }
+                        DlState::Failed(e) => self.toast = Some((format!("{}: {}", d.entry.title, e), 2.6)),
+                        _ => {}
+                    }
+                }
+            }
+            if changed {
+                self.refresh(ctx.console, ctx.profile.as_ref());
+            } else if (self.time * 4.0).floor() != ((self.time - dt) * 4.0).floor() {
+                self.refresh_items(ctx.console, ctx.profile.as_ref());
+            }
+        }
         match &mut self.app {
             Some(App::Cd(screen)) => {
                 if let Some(cd) = &mut self.cd {
@@ -424,6 +526,21 @@ impl Home {
                 }
                 return;
             }
+            Some(App::Store(screen)) => {
+                screen.tick(dt);
+                for &a in actions {
+                    screen.handle(a, ctx.console, &self.installed, &mut self.downloads, audio);
+                }
+                let (closed, changed) = (screen.closed, screen.changed);
+                screen.changed = false;
+                if closed {
+                    self.app = None;
+                }
+                if changed {
+                    self.refresh(ctx.console, ctx.profile.as_ref());
+                }
+                return;
+            }
             None => {}
         }
         self.pages.tick(dt);
@@ -432,12 +549,6 @@ impl Home {
         self.fade_in = (self.fade_in + dt / 0.9).min(1.0);
         if let Some((_, a)) = &mut self.panel {
             *a = (*a + dt / 0.18).min(1.0);
-        }
-        if let Some((_, t)) = &mut self.toast {
-            *t -= dt;
-            if *t <= 0.0 {
-                self.toast = None;
-            }
         }
 
         for &a in actions {
@@ -502,7 +613,7 @@ impl Home {
                                     cd.stop();
                                 }
                                 if let (Some(src), BayA::Loaded(Disc::Game { manifest, .. })) = (&self.source, &self.bay) {
-                                    let g = crate::gamescreen::GameScreen::new(src, manifest, ctx.console, ctx.profile.as_ref());
+                                    let g = crate::gamescreen::GameScreen::new(src, manifest, ctx.console, ctx.profile.as_ref(), Medium::Disc);
                                     self.app = Some(App::Game(Box::new(g)));
                                 }
                             }
@@ -513,6 +624,49 @@ impl Home {
                                 }
                                 if let (Some(src), BayA::Loaded(Disc::DvdVideo { label })) = (&self.source, &self.bay) {
                                     self.app = Some(App::Dvd(Box::new(DvdScreen::new(src, label, audio))));
+                                }
+                            }
+                            AppKind::InstallDisc => {
+                                if let (Some(src), BayA::Loaded(Disc::Game { manifest: m, .. }), Some(medium)) =
+                                    (&self.source, &self.bay, store::drive(ctx.console))
+                                {
+                                    let entry = store::Entry {
+                                        id: m.id.clone(),
+                                        title: m.title.clone(),
+                                        publisher: m.publisher.clone(),
+                                        year: m.year as u32,
+                                        version: m.version.clone(),
+                                        genre: m.genre.clone(),
+                                        blurb: m.blurb.clone(),
+                                        flag: m.flag.clone(),
+                                        ..Default::default()
+                                    };
+                                    self.downloads.retain(|d| d.entry.id != entry.id);
+                                    self.downloads.push(Download::from_disc(src, entry, medium));
+                                    self.refresh_items(ctx.console, ctx.profile.as_ref());
+                                }
+                            }
+                            AppKind::Store => {
+                                self.app = Some(App::Store(Box::new(StoreScreen::new(ctx.console))));
+                            }
+                            AppKind::Installed(i) => {
+                                if let Some(g) = self.installed.get(i) {
+                                    // the CD keeps the drive; an installed game doesn't need it, but
+                                    // the console has one audio path
+                                    if let Some(cd) = &mut self.cd {
+                                        cd.stop();
+                                    }
+                                    let src = Source::Folder(g.dir.clone());
+                                    let text = std::fs::read_to_string(g.dir.join("TANDEM.TOML")).unwrap_or_default();
+                                    let mut m: crate::drive::GameManifest = toml::from_str(&text).unwrap_or_default();
+                                    if m.title.is_empty() {
+                                        m.title = g.entry.title.clone();
+                                    }
+                                    if m.id.is_empty() {
+                                        m.id = g.entry.id.clone();
+                                    }
+                                    let gs = crate::gamescreen::GameScreen::new(&src, &m, ctx.console, ctx.profile.as_ref(), g.medium);
+                                    self.app = Some(App::Game(Box::new(gs)));
                                 }
                             }
                         }
@@ -647,6 +801,17 @@ impl Home {
         }
         let tint = self.tint.map(|v| v.round() as u8);
         background(pix, self.hour(console), self.time, Some((tint, self.tint_amount)));
+        if let Some(App::Store(screen)) = &self.app {
+            screen.draw(pix, text, console, &self.installed, &self.downloads);
+            self.draw_status(pix, text, console, profile);
+            if let Some((msg, t)) = &self.toast {
+                let a = (t / 0.3).min(1.0) * ((2.6 - t) / 0.15).min(1.0);
+                let w = text.measure(Weight::Regular, msg, 13.0) + 36.0;
+                fill_rounded(pix, (W as f32 - w) / 2.0, 392.0, w, 32.0, 16.0, Rgba(10, 12, 20, 200).alpha(a));
+                text.draw(pix, Weight::Regular, msg, 13.0, W as f32 / 2.0, 413.0, Rgba::WHITE.alpha(a), Align::Center);
+            }
+            return;
+        }
         if let (Some(App::Cd(screen)), Some(cd)) = (&self.app, &self.cd) {
             screen.draw(pix, text, cd);
             self.draw_status(pix, text, console, profile);

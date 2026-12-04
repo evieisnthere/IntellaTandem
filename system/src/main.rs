@@ -30,6 +30,8 @@ mod quick;
 mod runtime;
 mod setup;
 mod shell;
+mod store;
+mod storescreen;
 mod ui;
 mod video;
 
@@ -280,7 +282,18 @@ fn capture(dir: &str) {
         None => drive::Drive::none(),
     };
     let (audio, mut mixer) = Audio::offline();
-    let mut shell = Shell::new(Console::default(), audio, fake_hour(), drive);
+    let which = std::env::var("TANDEM_SCRIPT").unwrap_or_default();
+    let mut console = Console::default();
+    if which == "store" || which == "install" {
+        // a Slim with the HDD module, on cable, browsing a local catalogue
+        console.model = config::Model::TandemSlim;
+        console.bay_b = config::BayB::Hdd;
+        console.net_profile = config::NetProfile::Cable;
+        if let Ok(s) = std::env::var("TANDEM_STORE") {
+            console.store_repos = vec![s];
+        }
+    }
+    let mut shell = Shell::new(console, audio, fake_hour(), drive);
     let mut pix = Pixmap::new(W, H).unwrap();
     use Action::*;
     enum S {
@@ -308,7 +321,17 @@ fn capture(dir: &str) {
         Shot("d02_dvd_playing"), Real(1.0), Wait(2.0), Do(Confirm), Wait(0.2), Shot("d03_dvd_paused_osd"), Do(Confirm),
         Do(Right), Real(2.0), Wait(1.0), Shot("d04_dvd_skipped"), Do(Back), Wait(0.8), Shot("d05_back_home"),
     ];
-    let which = std::env::var("TANDEM_SCRIPT").unwrap_or_default();
+    let store = [
+        Real(0.5), Wait(1.0), Do(Right), Wait(0.7), Shot("s01_home_store"), Do(Confirm), Real(1.0), Wait(0.5),
+        Shot("s02_store"), Do(Confirm), Wait(0.4), Shot("s03_download_dialog"), Do(Confirm), Real(1.0), Wait(3.0),
+        Shot("s04_downloading"), Do(Back), Wait(0.5), Do(Down), Wait(0.5), Shot("s05_downloads_item"), Real(1.0), Wait(8.0),
+        Real(1.0), Wait(0.5), Shot("s06_installed_toast"), Do(Left), Wait(0.5), Do(Down), Wait(0.6), Shot("s07_games_installed"),
+        Do(Confirm), Wait(3.0), Real(2.0), Wait(1.0), Shot("s08_running_from_hdd"),
+    ];
+    let install = [
+        Real(1.5), Wait(1.0), Do(Down), Wait(0.6), Shot("i01_install_item"), Do(Confirm), Real(0.3), Wait(0.2),
+        Shot("i02_copying"), Real(1.0), Wait(1.0), Shot("i03_installed"), Do(Down), Wait(0.6), Shot("i04_games"),
+    ];
     let main_script = [
         Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),
         Wait(4.6), Shot("03_setup_hardware"), Wait(2.0), Do(Confirm), Wait(0.5), Shot("04_setup_language"),
@@ -335,6 +358,8 @@ fn capture(dir: &str) {
     let script: Vec<S> = match which.as_str() {
         "media" => setup.into_iter().chain(media).collect(),
         "dvd" => setup.into_iter().chain(dvd).collect(),
+        "store" => setup.into_iter().chain(store).collect(),
+        "install" => setup.into_iter().chain(install).collect(),
         _ => main_script.into_iter().collect(),
     };
     let dt = 1.0 / 60.0;
@@ -453,7 +478,7 @@ fn run_game(args: &[String]) {
     let manifest: drive::GameManifest = toml::from_str(&text).unwrap_or_default();
     let (audio, mut offline) = audio::Audio::offline();
     let console = config::Console::default();
-    let mut screen = gamescreen::GameScreen::new(&src, &manifest, &console, None);
+    let mut screen = gamescreen::GameScreen::new(&src, &manifest, &console, None, runtime::conduit::Medium::Disc);
     let mut text_r = gfx::Text::new();
     let mut pix = tiny_skia::Pixmap::new(640, 480).unwrap();
     if let Some(d) = &shots {

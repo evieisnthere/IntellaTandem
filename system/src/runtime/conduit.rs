@@ -84,7 +84,7 @@ impl Disc {
         self.files.iter().position(|f| f.path.eq_ignore_ascii_case(path))
     }
 
-    fn read(&self, file: usize, offset: u32, len: u32) -> Option<Vec<u8>> {
+    pub fn read(&self, file: usize, offset: u32, len: u32) -> Option<Vec<u8>> {
         let f = self.files.get(file)?;
         let len = len.min(f.size.saturating_sub(offset)) as usize;
         let mut buf = vec![0u8; len];
@@ -144,8 +144,30 @@ struct Request {
     result: u32,
 }
 
+/// Where the game's files are: the disc in Bay A, or installed on the HDD
+/// module or the Network module's cache drive (both ~25 MB/s, ~12 ms seeks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Medium {
+    #[default]
+    Disc,
+    Hdd,
+    Cache,
+}
+
+impl Medium {
+    /// As the SDK's `sys_source` reports it.
+    pub fn code(self) -> i32 {
+        match self {
+            Medium::Disc => lumen::source::DISC,
+            Medium::Hdd => lumen::source::HDD,
+            Medium::Cache => lumen::source::CACHE,
+        }
+    }
+}
+
 pub struct Conduit {
     pub disc: Disc,
+    pub medium: Medium,
     ch: [Request; cd::CHANNELS as usize],
     /// Absolute time (CPU cycles) the drive is free.
     drive_free: u64,
@@ -158,7 +180,7 @@ const MS: u64 = hw::CPU_HZ / 1000;
 
 impl Conduit {
     pub fn new(disc: Disc) -> Conduit {
-        Conduit { disc, ch: [Request::default(); cd::CHANNELS as usize], drive_free: 0, head: 0, bytes: 0 }
+        Conduit { disc, medium: Medium::Disc, ch: [Request::default(); cd::CHANNELS as usize], drive_free: 0, head: 0, bytes: 0 }
     }
 
     pub fn busy(&self) -> bool {
@@ -179,10 +201,16 @@ impl Conduit {
         let len = len.min(f.size.saturating_sub(offset));
         let start = now.max(self.drive_free);
         // spin-up after 20 s idle
-        let spin = if start.saturating_sub(self.drive_free) > 20 * 1000 * MS { 1500 * MS } else { 0 };
         let dist = (lba as f64 - self.head as f64).abs() / DVD_SECTORS;
-        let seek = if dist < 1e-6 { 0 } else { ((25.0 + 230.0 * dist.sqrt()) * MS as f64) as u64 };
-        let mb_s = 3.0 + 5.0 * (lba as f64 / DVD_SECTORS).min(1.0);
+        let (spin, seek, mb_s) = if self.medium == Medium::Disc {
+            let spin = if start.saturating_sub(self.drive_free) > 20 * 1000 * MS { 1500 * MS } else { 0 };
+            let seek = if dist < 1e-6 { 0 } else { ((25.0 + 230.0 * dist.sqrt()) * MS as f64) as u64 };
+            (spin, seek, 3.0 + 5.0 * (lba as f64 / DVD_SECTORS).min(1.0))
+        } else {
+            // a hard drive: always spinning, quick seeks, one speed
+            let seek = if dist < 1e-6 { 0 } else { ((4.0 + 14.0 * dist.sqrt()) * MS as f64) as u64 };
+            (0, seek, 25.0)
+        };
         let xfer = (len as f64 / (mb_s * 1e6) * hw::CPU_HZ as f64) as u64;
         let mut busy = spin + seek + xfer;
         if flags & cd::LZ != 0 {

@@ -24,7 +24,7 @@ pub struct GameScreen {
 }
 
 impl GameScreen {
-    pub fn new(src: &Source, m: &GameManifest, console: &Console, profile: Option<&Profile>) -> GameScreen {
+    pub fn new(src: &Source, m: &GameManifest, console: &Console, profile: Option<&Profile>, medium: conduit::Medium) -> GameScreen {
         let mut s = GameScreen {
             title: m.title.clone(),
             game: None,
@@ -53,7 +53,11 @@ impl GameScreen {
         let hw = Hw {
             gpu: crate::runtime::gpu::Gpu::new(),
             chorus: crate::runtime::chorus::Chorus::new(),
-            conduit: conduit::Conduit::new(disc),
+            conduit: {
+                let mut c = conduit::Conduit::new(disc);
+                c.medium = medium;
+                c
+            },
             pad: PadState::default(),
             frame: 0,
             frame_start: 0,

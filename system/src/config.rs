@@ -90,6 +90,28 @@ pub enum NetProfile {
     Cable,
 }
 
+impl NetProfile {
+    /// Name and speed as the Network Status screen shows them.
+    pub fn label(self) -> &'static str {
+        match self {
+            NetProfile::Dialup56k => "56k dial-up",
+            NetProfile::Isdn => "ISDN",
+            NetProfile::Dsl => "DSL",
+            NetProfile::Cable => "Cable",
+        }
+    }
+
+    /// Real-world download throughput, in bytes per second.
+    pub fn bytes_per_sec(self) -> f64 {
+        match self {
+            NetProfile::Dialup56k => 44_000.0 / 8.0,
+            NetProfile::Isdn => 124_000.0 / 8.0,
+            NetProfile::Dsl => 486_000.0 / 8.0,
+            NetProfile::Cable => 1_860_000.0 / 8.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Console {

@@ -49,6 +49,10 @@ pub struct GameManifest {
     pub version: String,
     /// The game's WebAssembly module on the disc.
     pub entry: String,
+    /// "disc", "store" or "both" (a disc that can be installed to the HDD).
+    pub flag: String,
+    pub genre: String,
+    pub blurb: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

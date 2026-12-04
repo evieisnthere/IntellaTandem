@@ -590,3 +590,24 @@ pub fn draw_tile(pix: &mut Pixmap, art: &Art, x: f32, y: f32, w: f32, h: f32, al
         }
     }
 }
+
+/// Real content's art (box art, album covers) as a menu tile, with its
+/// dominant colour for the background tint.
+pub fn tile(img: &Pixmap) -> Art {
+    let size = Shape::Tile.canvas();
+    let mut pix = Pixmap::new(size, size).expect("art pixmap");
+    draw_image(&mut pix, img, 0.0, 0.0, size as f32, size as f32, 1.0);
+    // average colour, weighted towards the saturated parts
+    let (mut acc, mut wsum) = ([0.0f32; 3], 0.0f32);
+    for p in img.pixels().iter().step_by(7) {
+        let c = p.demultiply();
+        let (r, g, b) = (c.red() as f32, c.green() as f32, c.blue() as f32);
+        let sat = r.max(g).max(b) - r.min(g).min(b) + 8.0;
+        acc[0] += r * sat;
+        acc[1] += g * sat;
+        acc[2] += b * sat;
+        wsum += sat;
+    }
+    let tint = (wsum > 0.0).then(|| acc.map(|v| (v / wsum).min(255.0) as u8));
+    Art { shape: Shape::Tile, pixmap: pix, glow: None, tint }
+}

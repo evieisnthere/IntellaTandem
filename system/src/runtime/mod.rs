@@ -328,6 +328,7 @@ fn define(l: &mut Linker<Data>) -> wasmtime::Result<()> {
     sync!(l, "sys_frame", |c, hw| hw.frame as i64);
     sync!(l, "sys_cycles", |c, hw| hw.now() as i64);
     sync!(l, "sys_time", |c, hw| hw.unix_time + (hw.frame / 60) as i64);
+    sync!(l, "sys_source", |c, hw| hw.conduit.medium.code());
     sync!(l, "sys_bay_b", |c, hw| hw.bay_b);
     l.func_wrap("tandem", "sys_exit", |c: Caller<'_, Data>| -> wasmtime::Result<()> {
         c.data().hw.lock().unwrap().exit = true;
