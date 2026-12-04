@@ -4,7 +4,8 @@
 //!     tandem-sdk master DIR OUT.iso [LABEL]       master a disc image (ISO 9660)
 //!     tandem-sdk font FONT.ttf SIZE OUT.font [--slant S]
 //!                                                 bake a font into an ARGB4444 atlas
-//!     tandem-sdk package DISC_DIR OUT_DIR         make a store package and catalogue entry
+//!     tandem-sdk package DISC_DIR STORE_DIR       make a store package and catalogue entry in STORE_DIR/ID/
+//!     tandem-sdk index STORE_DIR                  rebuild the store's index.toml from its entries
 //!     tandem-sdk lz IN OUT                        compress for the Conduit's LZ unit
 
 use tandem_sdk::{font, iso, package};
@@ -13,7 +14,7 @@ use std::path::Path;
 use std::process::exit;
 
 fn usage() -> ! {
-    eprintln!("usage:\n  tandem-sdk asm SHADER.tsa OUT.bin\n  tandem-sdk master DIR OUT.iso [LABEL]\n  tandem-sdk font FONT.ttf SIZE OUT.font [--slant S]\n  tandem-sdk package DISC_DIR OUT_DIR\n  tandem-sdk lz IN OUT");
+    eprintln!("usage:\n  tandem-sdk asm SHADER.tsa OUT.bin\n  tandem-sdk master DIR OUT.iso [LABEL]\n  tandem-sdk font FONT.ttf SIZE OUT.font [--slant S]\n  tandem-sdk package DISC_DIR STORE_DIR\n  tandem-sdk index STORE_DIR\n  tandem-sdk lz IN OUT");
     exit(2)
 }
 
@@ -58,6 +59,13 @@ fn main() {
             Ok(p) => println!("{}", p.display()),
             Err(e) => {
                 eprintln!("package: {}", e);
+                exit(1)
+            }
+        },
+        Some("index") => match package::index(Path::new(&arg(1))) {
+            Ok(n) => println!("index.toml: {} games", n),
+            Err(e) => {
+                eprintln!("index: {}", e);
                 exit(1)
             }
         },

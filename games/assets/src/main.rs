@@ -6,6 +6,7 @@
 //! (everything LZ-compressed for the Conduit), plus `map.png` for checking
 //! the layout.
 
+mod cover;
 mod geo;
 mod img;
 mod music;
@@ -46,6 +47,7 @@ fn main() {
 
     textures::build(&out, &sdk);
     music::build(&out);
+    cover::build(&out, &sdk);
     img::map(&path, &sections, &out.join("map.png"));
     println!("disc written to {}", out.display());
 }

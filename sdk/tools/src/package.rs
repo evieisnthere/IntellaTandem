@@ -37,36 +37,74 @@ fn manifest_value(text: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn package(disc: &Path, out_dir: &Path) -> std::io::Result<std::path::PathBuf> {
+/// Escapes a string for a TOML basic string.
+fn q(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Makes a store package and catalogue entry in `STORE/ID/`: `ID-VERSION.tpkg`,
+/// `entry.toml` and, if the disc has `ART/ICON.PNG`, `icon.png`.
+pub fn package(disc: &Path, store: &Path) -> std::io::Result<std::path::PathBuf> {
     let manifest = std::fs::read_to_string(disc.join("TANDEM.TOML"))?;
-    let id = manifest_value(&manifest, "id");
-    let id = if id.is_empty() { "game".to_string() } else { id };
+    let m = |k: &str| manifest_value(&manifest, k);
+    let id = if m("id").is_empty() { "game".to_string() } else { m("id") };
+    let version = if m("version").is_empty() { "1.0".to_string() } else { m("version") };
     let mut files = Vec::new();
     walk(disc, disc, &mut files)?;
     let mut pkg = Vec::new();
     pkg.extend_from_slice(b"TPK1");
     pkg.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    let mut unpacked = 0u64;
     for f in &files {
         let data = std::fs::read(disc.join(f))?;
+        unpacked += data.len() as u64;
         pkg.extend_from_slice(&(f.len() as u16).to_le_bytes());
         pkg.extend_from_slice(f.as_bytes());
         pkg.extend_from_slice(&(data.len() as u32).to_le_bytes());
         pkg.extend_from_slice(&data);
     }
-    std::fs::create_dir_all(out_dir)?;
-    let pkg_path = out_dir.join(format!("{}.tpkg", id));
+    let out_dir = store.join(&id);
+    std::fs::create_dir_all(&out_dir)?;
+    let pkg_name = format!("{}-{}.tpkg", id, version);
+    let pkg_path = out_dir.join(&pkg_name);
     std::fs::write(&pkg_path, &pkg)?;
-    let entry = format!(
-        "id = \"{id}\"\ntitle = \"{}\"\npublisher = \"{}\"\nyear = {}\nversion = \"{}\"\npackage = \"{id}.tpkg\"\nsize = {}\nchecksum = \"{:016x}\"\n",
-        manifest_value(&manifest, "title"),
-        manifest_value(&manifest, "publisher"),
-        manifest_value(&manifest, "year").parse::<u32>().unwrap_or(2003),
-        manifest_value(&manifest, "version"),
-        pkg.len(),
-        fnv(&pkg),
-    );
-    std::fs::write(out_dir.join(format!("{}.toml", id)), entry)?;
+    let icon = disc.join("ART/ICON.PNG");
+    let has_icon = icon.exists();
+    if has_icon {
+        std::fs::copy(&icon, out_dir.join("icon.png"))?;
+    }
+    let flag = match m("flag").as_str() {
+        f @ ("disc" | "store" | "both") => f.to_string(),
+        _ => "both".to_string(),
+    };
+    let mut e = String::new();
+    e += &format!("id = {}\ntitle = {}\npublisher = {}\nyear = {}\nversion = {}\n", q(&id), q(&m("title")), q(&m("publisher")),
+                  m("year").parse::<u32>().unwrap_or(2003), q(&version));
+    e += &format!("genre = {}\nblurb = {}\nflag = {}\n", q(&m("genre")), q(&m("blurb")), q(&flag));
+    e += &format!("package = {}\nsize = {}\ninstalled_size = {}\nchecksum = \"{:016x}\"\n", q(&format!("{}/{}", id, pkg_name)), pkg.len(), unpacked, fnv(&pkg));
+    if has_icon {
+        e += &format!("art = {}\n", q(&format!("{}/icon.png", id)));
+    }
+    std::fs::write(out_dir.join("entry.toml"), e)?;
     Ok(pkg_path)
+}
+
+/// Rebuilds `STORE/index.toml` from every `STORE/*/entry.toml`.
+pub fn index(store: &Path) -> std::io::Result<usize> {
+    let mut dirs: Vec<_> = std::fs::read_dir(store)?.flatten().map(|e| e.path()).filter(|p| p.join("entry.toml").exists()).collect();
+    dirs.sort();
+    let mut out = String::from("# Intella Store catalogue. Made by `tandem-sdk index`; edit the entries, not this file.\n");
+    for d in &dirs {
+        out += "\n[[game]]\n";
+        out += &std::fs::read_to_string(d.join("entry.toml"))?;
+    }
+    std::fs::write(store.join("index.toml"), out)?;
+    Ok(dirs.len())
+}
+
+/// The FNV-1a checksum the catalogue lists for a package.
+pub fn checksum(data: &[u8]) -> String {
+    format!("{:016x}", fnv(data))
 }
 
 /// Unpacks a package into a folder.

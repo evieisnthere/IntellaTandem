@@ -91,6 +91,15 @@ pub mod bay_b {
     pub const OVERDRIVE: i32 = 4;
 }
 
+/// Where the game is running from, as `sys_source` returns it. Installed
+/// games read ~3-8x faster than discs and seek ~10x quicker.
+pub mod source {
+    pub const DISC: i32 = 0;
+    pub const HDD: i32 = 1;
+    /// The Network module's 2 GB cache drive.
+    pub const CACHE: i32 = 2;
+}
+
 /// Chorus sample formats and flags.
 pub mod snd {
     /// Signed 16-bit little-endian, mono.
