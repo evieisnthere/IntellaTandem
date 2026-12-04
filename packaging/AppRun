@@ -2,4 +2,5 @@
 # Intella Tandem AppImage entry point: launching it is pressing power.
 HERE="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export TANDEM_SHELF_BUILTIN="${TANDEM_SHELF_BUILTIN:-$HERE/usr/share/intella-tandem/shelf}"
 exec "$HERE/usr/bin/intella-tandem" "$@"

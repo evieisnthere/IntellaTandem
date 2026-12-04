@@ -5,7 +5,7 @@ use tiny_skia::Pixmap;
 
 use crate::audio::Audio;
 use crate::config::{BayB, Console, LcdMode};
-use crate::drive::{self, GameManifest, Source};
+use crate::drive::{self, BayA, Disc, GameManifest, Source};
 use crate::gfx::{self, fill_rounded, Align, Rgba, Text, Weight};
 use crate::profiles::Profile;
 use crate::runtime::{conduit, Game, Hw, PadState, State};
@@ -21,6 +21,12 @@ pub struct GameScreen {
     perf: bool,
     attached: bool,
     pub lcd_mode: LcdMode,
+    /// The game's identity, to recognise its disc when it comes back.
+    id: String,
+    title_key: String,
+    /// Bay A as last passed to `sync_bay`.
+    bay_seen: Option<(BayA, Option<Source>)>,
+    source: Source,
 }
 
 impl GameScreen {
@@ -35,6 +41,10 @@ impl GameScreen {
             perf: std::env::var("TANDEM_PERF").is_ok_and(|v| v != "0"),
             attached: false,
             lcd_mode: console.lcd,
+            id: m.id.clone(),
+            title_key: m.title.clone(),
+            bay_seen: None,
+            source: src.clone(),
         };
         let entry = if m.entry.is_empty() { "GAME.WASM".to_string() } else { m.entry.clone() };
         let disc = conduit::Disc::open(src);
@@ -80,6 +90,9 @@ impl GameScreen {
             lcd: vec![0; lumen::lcd::BYTES],
             lcd_next: None,
             lcd_used: false,
+            bay: if medium == conduit::Medium::Disc { lumen::bay::GAME } else { lumen::bay::EMPTY },
+            bay_changes: 0,
+            cd: None,
         };
         match Game::load(&wasm, hw) {
             Ok(g) => s.game = Some(g),
@@ -118,6 +131,47 @@ impl GameScreen {
                 self.game = None;
             }
         }
+    }
+
+    /// Bay A as the home screen sees it, every frame: the game keeps running
+    /// whatever goes in or out. Its own disc makes reads work again; an
+    /// audio CD becomes the Chorus's CD input.
+    pub fn sync_bay(&mut self, bay: &BayA, src: Option<&Source>) {
+        if self.bay_seen.as_ref().is_some_and(|(b, s)| b == bay && s.as_ref() == src) {
+            return;
+        }
+        let first = self.bay_seen.is_none();
+        self.bay_seen = Some((bay.clone(), src.cloned()));
+        let Some(game) = &self.game else { return };
+        let mut hw = game.hw.lock().unwrap();
+        let ours = |m: &GameManifest| if self.id.is_empty() { m.title == self.title_key } else { m.id == self.id };
+        let state = match bay {
+            BayA::Empty | BayA::NoDrive | BayA::NoAccess(_) => lumen::bay::EMPTY,
+            BayA::TrayOpen => lumen::bay::OPEN,
+            BayA::Reading => lumen::bay::READING,
+            BayA::Loaded(Disc::Game { manifest, .. }) if ours(manifest) => lumen::bay::GAME,
+            BayA::Loaded(Disc::Audio { .. }) => lumen::bay::AUDIO,
+            BayA::Loaded(_) => lumen::bay::OTHER,
+        };
+        // a copy of the disc somewhere else (another image, the drive): read from there
+        if state == lumen::bay::GAME {
+            if let Some(s) = src {
+                if *s != self.source && hw.conduit.medium == conduit::Medium::Disc {
+                    hw.conduit.disc = conduit::Disc::open(s);
+                    self.source = s.clone();
+                }
+            }
+        }
+        hw.conduit.present = state == lumen::bay::GAME;
+        hw.cd = match (bay, src) {
+            (BayA::Loaded(Disc::Audio { tracks }), Some(s)) => Some(crate::cdaudio::CdPlayer::for_game(s.clone(), tracks.clone())),
+            _ => None,
+        };
+        hw.chorus.cd = hw.cd.as_ref().map(|p| p.stream());
+        if hw.bay != state || !first {
+            hw.bay_changes += 1;
+        }
+        hw.bay = state;
     }
 
     /// Back (II) dismisses the error screen.

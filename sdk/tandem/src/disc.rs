@@ -4,7 +4,7 @@
 //! time (seeks are ~110 ms), so start them early and keep playing while they
 //! run. Destinations must be 32-byte aligned: the Conduit rounds them down.
 
-use lumen::conduit as cd;
+use lumen::conduit as dma;
 
 #[derive(Clone, Copy, Debug)]
 pub struct File {
@@ -60,15 +60,15 @@ pub enum Status {
 
 /// Starts a read into `dest`. `compressed` reads an LZ stream and unpacks it.
 pub fn read(channel: u32, file: File, offset: u32, len: u32, dest: *mut u8, compressed: bool) -> bool {
-    let flags = if compressed { cd::LZ } else { 0 };
+    let flags = if compressed { dma::LZ } else { 0 };
     unsafe { crate::sys::conduit_read(channel, file.id, offset, dest, len, flags) == 0 }
 }
 
 pub fn status(channel: u32) -> Status {
     match unsafe { crate::sys::conduit_status(channel) } {
-        cd::IDLE => Status::Idle,
-        cd::BUSY => Status::Busy,
-        cd::DONE => Status::Done(unsafe { crate::sys::conduit_result(channel) } as u32),
+        dma::IDLE => Status::Idle,
+        dma::BUSY => Status::Busy,
+        dma::DONE => Status::Done(unsafe { crate::sys::conduit_result(channel) } as u32),
         _ => Status::Error,
     }
 }
@@ -90,5 +90,71 @@ pub fn load(path: &str, mut on_wait: impl FnMut()) -> Option<Vec<u8>> {
                 crate::vsync();
             }
         }
+    }
+}
+
+/// What is in Bay A right now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bay {
+    Empty,
+    Open,
+    Reading,
+    /// The game's own disc: reads work.
+    Game,
+    /// An audio CD: see [`cd`].
+    Audio,
+    Other,
+}
+
+pub fn bay() -> Bay {
+    use lumen::bay as b;
+    match unsafe { crate::sys::bay_state() } {
+        b::OPEN => Bay::Open,
+        b::READING => Bay::Reading,
+        b::GAME => Bay::Game,
+        b::AUDIO => Bay::Audio,
+        b::OTHER => Bay::Other,
+        _ => Bay::Empty,
+    }
+}
+
+/// A counter that changes whenever Bay A does (a disc went in or out).
+pub fn bay_changes() -> u32 {
+    unsafe { crate::sys::bay_changes() as u32 }
+}
+
+/// CD audio from an audio CD in Bay A, mixed into the Chorus output. Reads
+/// at 1x, so it never competes with the Conduit: the game's own disc isn't
+/// in the drive while a music CD is.
+pub mod cd {
+    /// Tracks on the audio CD (0 when there isn't one).
+    pub fn tracks() -> u32 {
+        unsafe { crate::sys::cd_tracks().max(0) as u32 }
+    }
+
+    /// A track's length in seconds (tracks count from 0).
+    pub fn length(track: u32) -> f32 {
+        unsafe { crate::sys::cd_track_length(track) }
+    }
+
+    /// Plays from the start of a track; later tracks follow, and the disc
+    /// loops. Returns false without an audio CD.
+    pub fn play(track: u32) -> bool {
+        unsafe { crate::sys::cd_play(track) == 0 }
+    }
+
+    pub fn stop() {
+        unsafe { crate::sys::cd_stop() }
+    }
+
+    /// 0..1, ramped by the hardware to avoid clicks.
+    pub fn volume(v: f32) {
+        unsafe { crate::sys::cd_volume(v) }
+    }
+
+    /// The track playing and the time into it, if any.
+    pub fn position() -> Option<(u32, f32)> {
+        let t = unsafe { crate::sys::cd_track() };
+        (t >= 0).then(|| (t as u32, unsafe { crate::sys::cd_time() }))
     }
 }

@@ -61,6 +61,16 @@ pub mod sys {
         pub fn save_read(name: *const u8, name_len: usize, data: *mut u8, cap: usize) -> i32;
         pub fn lcd_present(frame: *const u8) -> i32;
         pub fn sys_source() -> i32;
+
+        pub fn bay_state() -> i32;
+        pub fn bay_changes() -> i32;
+        pub fn cd_tracks() -> i32;
+        pub fn cd_track_length(track: u32) -> f32;
+        pub fn cd_play(track: u32) -> i32;
+        pub fn cd_stop();
+        pub fn cd_volume(volume: f32);
+        pub fn cd_track() -> i32;
+        pub fn cd_time() -> f32;
     }
 }
 
@@ -108,13 +118,13 @@ pub fn bay_b() -> i32 {
     unsafe { sys::sys_bay_b() }
 }
 
-/// Quits to the home screen.
 /// Where the game is running from: [`lumen::source::DISC`], `HDD` or `CACHE`.
 /// Installed games can stream more aggressively.
 pub fn source() -> i32 {
     unsafe { sys::sys_source() }
 }
 
+/// Quits to the home screen.
 pub fn exit() -> ! {
     unsafe { sys::sys_exit() }
 }

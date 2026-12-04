@@ -143,6 +143,8 @@ unreliable. It is a fault model, not a progress bar.
 - Copied music can be used as **custom soundtracks** in games that support them.
 - Output path: Chorus DSP → 24-bit/96 kHz DAC → analog stereo, plus bit-perfect optical S/PDIF.
 - In the simulator, real audio CDs in the PC's drive play through this path.
+- **Disc swaps during play.** A game keeps running when its disc leaves Bay A: reads simply fail until it is back (`disc::bay()` says what is in the drive). Games that keep what they need in RAM, or copy it to flash, let the player put a **music CD** in mid-game: its tracks play through the Chorus's **CD input** (`disc::cd`), resampled from 44.1 kHz and mixed after the voices. Games ask for their disc again only at their own loading points. PIP does all of this.
+- **The virtual tray.** For a PC without a drive (or for discs kept as images), the quick menu's Bay A page opens the tray and inserts any disc from the shelf: `TANDEM_SHELF` (default `<data dir>/discs`) plus the discs bundled with the AppImage (PIP, Lumen Prix and the *Intella Sounds Vol. 1* sampler CD). A real drive, USB ones included, stays the default, and "Use the disc drive" hands Bay A back to it.
 
 ---
 
@@ -217,6 +219,7 @@ The app should feel like owning the console, not running an emulator.
 - **Disc at boot.** The console always goes to the home screen, even with a disc in Bay A; the disc is shown there as the first item, ready to launch.
 - **Imperfect media.** Scratched or dirty discs cause read retries and slowdowns, and occasionally a "disc unreadable" error.
 - **Controller LCD.** Shown as a screen-corner overlay, in a separate window (for a second monitor), or off. Later, a real small USB screen could be supported.
+- **Launch day.** The Tandem launched on 14 November 2003 (some games notice the date).
 - **Clock and firmware.** The console uses the real date. The firmware version (2003 launch, 2004, 2006 Horizon) is chosen in settings, and each one unlocks its own features.
 
 ### Horizon home screen

@@ -168,6 +168,9 @@ impl Medium {
 pub struct Conduit {
     pub disc: Disc,
     pub medium: Medium,
+    /// Whether the game's disc is in Bay A. Reads from a disc that isn't
+    /// there fail (installed games don't need it).
+    pub present: bool,
     ch: [Request; cd::CHANNELS as usize],
     /// Absolute time (CPU cycles) the drive is free.
     drive_free: u64,
@@ -180,7 +183,7 @@ const MS: u64 = hw::CPU_HZ / 1000;
 
 impl Conduit {
     pub fn new(disc: Disc) -> Conduit {
-        Conduit { disc, medium: Medium::Disc, ch: [Request::default(); cd::CHANNELS as usize], drive_free: 0, head: 0, bytes: 0 }
+        Conduit { disc, medium: Medium::Disc, present: true, ch: [Request::default(); cd::CHANNELS as usize], drive_free: 0, head: 0, bytes: 0 }
     }
 
     pub fn busy(&self) -> bool {
@@ -191,6 +194,10 @@ impl Conduit {
     pub fn read(&mut self, now: u64, ch: u32, file: i32, offset: u32, dest: u32, len: u32, flags: u32) -> i32 {
         let Some(slot) = self.ch.get(ch as usize) else { return cd::ERROR };
         if slot.busy {
+            return cd::ERROR;
+        }
+        if !self.readable() {
+            self.ch[ch as usize] = Request { status: cd::ERROR, ..Request::default() };
             return cd::ERROR;
         }
         let Some(f) = (file >= 0).then(|| self.disc.files.get(file as usize)).flatten() else {
@@ -234,10 +241,19 @@ impl Conduit {
         0
     }
 
+    fn readable(&self) -> bool {
+        self.present || self.medium != Medium::Disc
+    }
+
     /// Completes transfers whose time has come, writing into RAM.
     pub fn update(&mut self, now: u64, mem: &mut [u8]) {
         for i in 0..self.ch.len() {
             let r = self.ch[i];
+            if r.busy && !self.readable() {
+                // the disc came out mid-read
+                self.ch[i] = Request { status: cd::ERROR, ..Request::default() };
+                continue;
+            }
             if !r.busy || r.done_at > now {
                 continue;
             }

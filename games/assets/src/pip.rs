@@ -797,3 +797,27 @@ fn cover(out: &Path, sdk: &Path) {
     std::fs::create_dir_all(out.join("ART")).unwrap();
     small.save_png(&out.join("ART/ICON.PNG"));
 }
+
+/// "Intella Sounds Vol. 1": a sampler audio CD of the launch games' music
+/// (a folder of WAV tracks, which the console treats as an audio CD). Each
+/// loop plays twice and fades out, as on a soundtrack album.
+pub fn sampler(out: &Path) {
+    std::fs::create_dir_all(out).unwrap();
+    let album = |pcm: &[i16]| -> Vec<i16> {
+        let mut v: Vec<i16> = pcm.iter().chain(pcm.iter()).copied().collect();
+        let fade = (RATE * 6) as usize;
+        let n = v.len();
+        for (i, s) in v[n - fade..].iter_mut().enumerate() {
+            *s = (*s as f32 * (1.0 - i as f32 / fade as f32)) as i16;
+        }
+        v
+    };
+    let mut tracks: Vec<(&str, Vec<i16>)> = vec![("Harbour Loop (Lumen Prix)", album(&crate::music::render_music()))];
+    for (title, s) in [("Mainboard", HUB), ("Clock Core", CLOCK), ("Disc Drive", DISC), ("Lumen Forge", FORGE), ("Pad Port", PAD)] {
+        tracks.push((title, album(&render(&s))));
+    }
+    for (i, (title, pcm)) in tracks.iter().enumerate() {
+        crate::music::write_wav_pub(&out.join(format!("{:02} {}.wav", i + 1, title)), pcm);
+    }
+    println!("sampler CD: {} tracks in {}", tracks.len(), out.display());
+}

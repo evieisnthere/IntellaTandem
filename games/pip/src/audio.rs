@@ -1,14 +1,11 @@
-//! Sound: each area's music streams from the disc through the Conduit into
-//! a two-chunk ADPCM ring one Chorus voice loops over (switching areas
-//! fades out, then streams the next song). Effects are PCM, loaded at boot.
+//! Sound: each area's music is an ADPCM song held whole in RAM and looped by
+//! one Chorus voice; effects are PCM, loaded at boot. A music CD in Bay A
+//! plays through the Chorus's CD input instead (see `game`).
 
-use tandem::disc::{self, DmaBuf, Status};
+use tandem::disc::DmaBuf;
 use tandem::sound::{self, Sample};
 
 const RATE: u32 = 22_050;
-const CHUNK_SAMPLES: u32 = 1024 * 64;
-const CHUNK_BYTES: usize = 1024 * tandem::lumen::snd::ADPCM_BLOCK_BYTES;
-const MUSIC_CHANNEL: u32 = 2;
 
 const V_MUSIC: u32 = 0;
 const V_HOVER: u32 = 1;
@@ -50,21 +47,22 @@ const FX_FILES: [(&str, Fx, f32); 13] = [
     ("THUNK", Fx::Thunk, 0.6),
 ];
 
+/// The music: whole songs held in RAM (loaded at the loading points, from
+/// the disc or the flash copy), so the disc can leave the drive while you
+/// play. One voice loops the current song; switching fades out first.
 struct Music {
-    file: Option<disc::File>,
+    songs: Vec<(&'static str, DmaBuf)>,
     /// The song asked for, waiting for the old one to fade out.
     next: Option<&'static str>,
     current: &'static str,
-    ring: DmaBuf,
-    chunks: u32,
-    held: [u32; 2],
-    loading: Option<(usize, u32)>,
+    samples: u32,
     playing: bool,
     volume: f32,
     target: f32,
-    /// Samples played in earlier loops of the ring (for the beat clock).
-    base: u64,
-    last_pos: u32,
+    /// Ducked to silence while a music CD plays (the song keeps running so
+    /// things still move on its beat).
+    duck: f32,
+    duck_target: f32,
 }
 
 pub struct Audio {
@@ -87,20 +85,7 @@ impl Audio {
     pub fn new(mut load: impl FnMut(&str) -> Vec<u8>) -> Audio {
         let fx = FX_FILES.iter().map(|(n, f, v)| (*f, pcm(load(&format!("SND/{}.LZ", n))), *v)).collect();
         Audio {
-            music: Music {
-                file: None,
-                next: None,
-                current: "",
-                ring: DmaBuf::new(CHUNK_BYTES * 2),
-                chunks: 0,
-                held: [u32::MAX; 2],
-                loading: None,
-                playing: false,
-                volume: 0.0,
-                target: 0.0,
-                base: 0,
-                last_pos: 0,
-            },
+            music: Music { songs: Vec::new(), next: None, current: "", samples: 0, playing: false, volume: 0.0, target: 0.0, duck: 1.0, duck_target: 1.0 },
             fx,
             hover: pcm(load("SND/HOVER.LZ")),
             laser: pcm(load("SND/LASER.LZ")),
@@ -165,7 +150,33 @@ impl Audio {
         }
     }
 
-    /// Switches to a song (a path on the disc); the old one fades first.
+    /// Whether a song is in RAM.
+    pub fn has(&self, path: &str) -> bool {
+        self.music.songs.iter().any(|s| s.0 == path)
+    }
+
+    /// The bytes of a song in RAM (to copy it to flash).
+    pub fn song_bytes(&self, path: &str) -> Option<&[u8]> {
+        self.music.songs.iter().find(|s| s.0 == path).map(|s| s.1.bytes())
+    }
+
+    /// Keeps a song in RAM (from the disc or flash).
+    pub fn insert(&mut self, path: &'static str, bytes: &[u8]) {
+        if self.has(path) {
+            return;
+        }
+        let mut b = DmaBuf::new(bytes.len());
+        // SAFETY: the buffer holds bytes.len() bytes
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), b.as_ptr(), bytes.len()) };
+        self.music.songs.push((path, b));
+    }
+
+    /// RAM used by songs.
+    pub fn song_ram(&self) -> usize {
+        self.music.songs.iter().map(|s| s.1.len()).sum()
+    }
+
+    /// Switches to a song in RAM; the old one fades first.
     pub fn song(&mut self, path: &'static str) {
         if self.music.current == path && self.music.next.is_none() {
             self.music.target = 0.8;
@@ -181,83 +192,42 @@ impl Audio {
         }
     }
 
+    /// Silences the game's music (for a music CD) or brings it back.
+    pub fn duck(&mut self, on: bool) {
+        self.music.duck_target = if on { 0.0 } else { 1.0 };
+    }
+
     /// The music's position in beats (for things that move on the beat).
     pub fn beats(&self, bars: f32) -> f32 {
         let m = &self.music;
-        if !m.playing || m.chunks == 0 {
+        if !m.playing || m.samples == 0 {
             return 0.0;
         }
-        let pos = sound::position(V_MUSIC).unwrap_or(0);
-        let h = (pos / CHUNK_SAMPLES).min(1) as usize;
-        let chunk = m.held[h].min(m.chunks - 1) as u64;
-        let sample = chunk * CHUNK_SAMPLES as u64 + (pos % CHUNK_SAMPLES) as u64;
-        let total = m.chunks as u64 * CHUNK_SAMPLES as u64;
-        let beats_per_loop = bars * 4.0;
-        (sample as f64 / total as f64 * beats_per_loop as f64) as f32
+        let pos = sound::position(V_MUSIC).unwrap_or(0) as f64;
+        (pos / m.samples as f64 * bars as f64 * 4.0) as f32
     }
 
     pub fn update(&mut self, dt: f32) {
         self.bit_timer = (self.bit_timer - dt).max(0.0);
         let m = &mut self.music;
-        // fading towards the target; a pending song starts once silent
         m.volume += (m.target - m.volume) * (dt * 3.0).min(1.0);
-        if m.next.is_some() && (m.volume < 0.02 || !m.playing) && m.loading.is_none() {
-            let path = m.next.take().unwrap_or("");
-            sound::stop(V_MUSIC);
-            m.playing = false;
-            m.held = [u32::MAX; 2];
-            m.current = path;
-            m.file = disc::open(path);
-            m.chunks = m.file.map(|f| f.size / CHUNK_BYTES as u32).unwrap_or(0);
-            m.base = 0;
-            m.last_pos = 0;
-            m.target = 0.8;
-            m.volume = 0.0;
-        }
-        let Some(file) = m.file else { return };
-        if m.chunks < 2 {
-            return;
-        }
-        if let Some((half, chunk)) = m.loading {
-            match disc::status(MUSIC_CHANNEL) {
-                Status::Busy => {}
-                Status::Done(_) => {
-                    m.held[half] = chunk;
-                    m.loading = None;
-                }
-                _ => m.loading = None,
+        m.duck += (m.duck_target - m.duck) * (dt * 2.5).min(1.0);
+        if m.next.is_some() && (m.volume < 0.02 || !m.playing) {
+            let path = m.next.unwrap();
+            if let Some((_, buf)) = m.songs.iter_mut().find(|s| s.0 == path) {
+                m.next = None;
+                sound::stop(V_MUSIC);
+                m.current = path;
+                m.samples = (buf.len() / tandem::lumen::snd::ADPCM_BLOCK_BYTES * tandem::lumen::snd::ADPCM_BLOCK_SAMPLES) as u32;
+                // SAFETY: songs are never dropped while Audio lives
+                unsafe { sound::play_raw(V_MUSIC, buf.as_ptr(), buf.len() as u32, tandem::lumen::snd::ADPCM, RATE, true) };
+                m.playing = true;
+                m.target = 0.8;
+                m.volume = 0.0;
             }
-        }
-        let (playing_half, playing_chunk) = if m.playing {
-            let pos = sound::position(V_MUSIC).unwrap_or(0);
-            let h = (pos / CHUNK_SAMPLES).min(1) as usize;
-            (h, m.held[h])
-        } else {
-            (0, 0)
-        };
-        let want = [
-            if playing_half == 0 { playing_chunk } else { (playing_chunk + 1) % m.chunks },
-            if playing_half == 1 { playing_chunk } else { (playing_chunk + 1) % m.chunks },
-        ];
-        if m.loading.is_none() {
-            let order = if m.playing { [1 - playing_half, 1 - playing_half] } else { [0, 1] };
-            for h in order {
-                if m.held[h] != want[h] {
-                    let dest = unsafe { m.ring.as_ptr().add(h * CHUNK_BYTES) };
-                    if disc::read(MUSIC_CHANNEL, file, want[h] * CHUNK_BYTES as u32, CHUNK_BYTES as u32, dest, false) {
-                        m.loading = Some((h, want[h]));
-                    }
-                    break;
-                }
-            }
-        }
-        if !m.playing && m.held == [0, 1] {
-            // SAFETY: the ring lives as long as Audio, which outlives the voice
-            unsafe { sound::play_raw(V_MUSIC, m.ring.as_ptr(), (CHUNK_BYTES * 2) as u32, tandem::lumen::snd::ADPCM, RATE, true) };
-            m.playing = true;
         }
         if m.playing {
-            sound::set(V_MUSIC, m.volume, 0.0, 1.0);
+            sound::set(V_MUSIC, m.volume * m.duck, 0.0, 1.0);
         }
     }
 }

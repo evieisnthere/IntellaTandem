@@ -1,0 +1,13 @@
+id = "pip"
+title = "PIP: Inside the Tandem"
+publisher = "Intella Studios"
+year = 2003
+version = "1.0"
+genre = "Platformer"
+blurb = "Roll a chrome marble through the console's own insides: the clock, the disc drive, the Lumen GPU and the pad port."
+flag = "both"
+package = "pip/pip-1.0.tpkg"
+size = 3984025
+installed_size = 3983325
+checksum = "c3af5e588885580d"
+art = "pip/icon.png"

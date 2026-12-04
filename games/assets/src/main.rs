@@ -26,6 +26,10 @@ pub fn write_lz(dir: &Path, name: &str, data: &[u8]) {
 
 fn main() {
     let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    if std::env::args().nth(1).as_deref() == Some("sampler") {
+        pip::sampler(&PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| "sampler".into())));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("pip") {
         let out = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| "disc".into()));
         std::fs::create_dir_all(&out).unwrap();

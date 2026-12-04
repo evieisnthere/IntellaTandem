@@ -385,7 +385,12 @@ impl Home {
     /// Bay A changed: load or drop the disc's player and update the menu.
     pub fn set_bay(&mut self, bay: BayA, source: Option<Source>, audio: &Audio, console: &Console, profile: Option<&Profile>) {
         let same_disc = self.bay == bay && self.source == source;
-        if !same_disc {
+        // A running game keeps running: it sees the change itself.
+        let in_game = matches!(self.app, Some(App::Game(_)));
+        if !same_disc && in_game {
+            self.cd = None;
+        }
+        if !same_disc && !in_game {
             self.cd = match (&bay, &source) {
                 (BayA::Loaded(Disc::Audio { tracks }), Some(src)) => Some(CdPlayer::new(src.clone(), tracks.clone(), audio)),
                 _ => None,
@@ -508,11 +513,18 @@ impl Home {
                 return;
             }
             Some(App::Game(screen)) => {
+                screen.sync_bay(&self.bay, self.source.as_ref());
                 screen.tick(dt, ctx.pad, audio);
                 screen.handle_error_input(actions.contains(&Action::Back));
                 if screen.closed {
                     screen.stop(audio);
                     self.app = None;
+                    // a CD put in during the game: the CD Player picks it up
+                    if let (BayA::Loaded(Disc::Audio { tracks }), Some(src)) = (&self.bay, &self.source) {
+                        if self.cd.is_none() {
+                            self.cd = Some(CdPlayer::new(src.clone(), tracks.clone(), audio));
+                        }
+                    }
                 }
                 return;
             }

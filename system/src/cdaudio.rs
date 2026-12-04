@@ -39,7 +39,9 @@ pub struct CdPlayer {
     stream: Stream,
     ctl: Sender<Ctl>,
     shared: Arc<Mutex<Shared>>,
-    audio: Audio,
+    /// The system mixer it plays through; None inside a game, where the
+    /// Chorus pulls the stream itself.
+    audio: Option<Audio>,
     pub repeat: Repeat,
     started: bool,
 }
@@ -58,12 +60,34 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        CdPlayer { tracks, stream, ctl: tx, shared, audio: audio.clone(), repeat: Repeat::Off, started: false }
+        CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false }
+    }
+
+    /// A player for a game's CD input: nothing is attached to the system
+    /// mixer; the Chorus reads [`CdPlayer::stream`].
+    pub fn for_game(src: Source, tracks: Vec<Track>) -> CdPlayer {
+        let stream = new_stream(44_100.0);
+        let (tx, rx) = channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (st, sh, tr) = (stream.clone(), shared.clone(), tracks.clone());
+        std::thread::Builder::new()
+            .name("cd-audio".into())
+            .spawn(move || reader(src, tr, st, sh, rx))
+            .expect("cd audio thread");
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false };
+        p.set_repeat(Repeat::Disc);
+        p
+    }
+
+    pub fn stream(&self) -> Stream {
+        self.stream.clone()
     }
 
     pub fn play(&mut self, track: usize) {
         if !self.started {
-            self.audio.attach(&self.stream);
+            if let Some(a) = &self.audio {
+                a.attach(&self.stream);
+            }
             self.started = true;
         }
         {
@@ -91,7 +115,9 @@ impl CdPlayer {
 
     pub fn stop(&mut self) {
         if self.started {
-            self.audio.detach();
+            if let Some(a) = &self.audio {
+                a.detach();
+            }
             self.started = false;
         }
         let _ = self.ctl.send(Ctl::Play(usize::MAX));
@@ -145,7 +171,9 @@ impl CdPlayer {
 impl Drop for CdPlayer {
     fn drop(&mut self) {
         if self.started {
-            self.audio.detach();
+            if let Some(a) = &self.audio {
+                a.detach();
+            }
         }
         let _ = self.ctl.send(Ctl::Quit);
     }

@@ -84,6 +84,8 @@ pub struct Pip {
     pub visible: bool,
     /// The speed limit right now (eases between areas).
     pub limit: f32,
+    /// The golden finish (a secret on the title screen).
+    pub gold: bool,
 }
 
 impl Pip {
@@ -111,6 +113,7 @@ impl Pip {
             cheer: 0.0,
             visible: true,
             limit: 9.0,
+            gold: false,
         }
     }
 
@@ -401,6 +404,7 @@ fn orthonormalize(m: &mut Mat4) {
 /// The model's parts, built once.
 pub struct Model {
     pub shell: Mesh,
+    pub shell_gold: Mesh,
     pub visor: [Mesh; 4],
     pub band: Mesh,
 }
@@ -428,7 +432,8 @@ impl Model {
             let p = |a: f32, y: f32| vec3(a.sin() * r, y, a.cos() * r);
             band.quad([p(a0, -0.035), p(a1, -0.035), p(a1, 0.035), p(a0, 0.035)], [[0.5, 0.5]; 4], rgba(0.3, 0.9, 1.0, 1.0));
         }
-        Model { shell, visor, band }
+        let shell_gold = mesh::sphere(Vec3::ZERO, RADIUS, 20, 14, rgba(1.0, 0.72, 0.25, 1.0));
+        Model { shell, shell_gold, visor, band }
     }
 }
 
@@ -467,7 +472,7 @@ pub fn draw(g: &mut Gfx, m: &Model, pose: &Pose, p: &Pip, tex: &crate::game::Tex
     g.tex(1, &tex.env, true);
     g.reflect(0.55);
     g.model(&pose.shell);
-    g.mesh(&m.shell);
+    g.mesh(if p.gold { &m.shell_gold } else { &m.shell });
     // the face and band glow
     g.pass(Pass::Unlit);
     g.tex(0, &tex.face, true);

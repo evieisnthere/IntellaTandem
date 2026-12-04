@@ -432,6 +432,9 @@ pub struct Level {
     pub runs: Vec<(Vec3, Vec3)>,
     /// Loose physics marbles.
     pub balls: Vec<crate::physics::Ball>,
+    /// The Pad Port's bounce pads in button order (I, II, III, IV): they
+    /// press down with the real controller's buttons.
+    pub face_pads: Vec<usize>,
 }
 
 impl Level {
@@ -461,6 +464,7 @@ impl Level {
             slow: Vec::new(),
             runs: Vec::new(),
             balls: Vec::new(),
+            face_pads: Vec::new(),
         }
     }
 

@@ -12,6 +12,7 @@ pub enum View<'a> {
     Paused,
     Play { face: Face, bits: u32, health: u32, capsules: u32, timer: Option<f32>, level: &'a Level, pip: Vec3, cam_yaw: f32, cores: u8 },
     Cheer,
+    Message(&'a str),
 }
 
 pub struct PadScreen {
@@ -43,6 +44,12 @@ impl PadScreen {
             View::Paused => {
                 face(l, 48, 22, Face::Blink, 2);
                 l.text_center("PAUSED", W / 2, 44, 2, ON);
+            }
+            View::Message(m) => {
+                face(l, 48, 22, Face::Blink, 2);
+                if blink {
+                    l.text_center(m, W / 2, 50, 1, ON);
+                }
             }
             View::Cheer => {
                 face(l, 48, 24, Face::Happy, 3);

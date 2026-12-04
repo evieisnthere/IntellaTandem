@@ -30,11 +30,13 @@ pub struct Ball {
     sleep: f32,
     /// A pin: counts as knocked over once moved away from home.
     pub pin: bool,
+    /// The one golden marble hidden in the ball pit.
+    pub golden: bool,
 }
 
 impl Ball {
     pub fn new(pos: Vec3, r: f32, color: [f32; 3]) -> Ball {
-        Ball { pos, vel: Vec3::ZERO, r, mass: r * r * r * 8.0, color, roll: Mat4::IDENTITY, ground: None, home: pos, sleep: 0.0, pin: false }
+        Ball { pos, vel: Vec3::ZERO, r, mass: r * r * r * 8.0, color, roll: Mat4::IDENTITY, ground: None, home: pos, sleep: 0.0, pin: false, golden: false }
     }
 
     pub fn asleep(&self) -> bool {

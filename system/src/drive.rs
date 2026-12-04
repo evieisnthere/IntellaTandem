@@ -9,7 +9,15 @@
 //!   `--bay-a PATH`   a device (/dev/sr0), a disc image (.iso), or a folder
 //!                    standing in for a disc: WAV files make an audio CD; a
 //!                    folder with TANDEM.TOML or VIDEO_TS is a data disc.
-//!   /dev/sr0 .. /dev/sr3, then /dev/cdrom, rescanned for hot-plugged drives.
+//!   /dev/sr0 .. /dev/sr3, then /dev/cdrom, rescanned for hot-plugged drives
+//!   (USB drives show up here too).
+//!
+//! The virtual tray: without a drive to swap discs in by hand (or to use
+//! discs you only have as images), the quick menu's Bay A page opens the
+//! tray and inserts any disc from the shelf: the folders and .iso images in
+//! `TANDEM_SHELF` (or `<data dir>/discs`), then the discs bundled with the
+//! app (`TANDEM_SHELF_BUILTIN`, set by the AppImage). It spins up like a real drive. Its
+//! "Use the disc drive" item hands Bay A back to the real drive.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -85,23 +93,104 @@ pub enum Source {
 
 pub struct Drive {
     shared: Arc<Mutex<(u64, BayA, Option<Source>)>>,
+    tray: Arc<Mutex<(u64, Tray)>>,
+    fixed: Option<PathBuf>,
+}
+
+/// What the virtual tray holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tray {
+    /// The real drive (or --bay-a).
+    Auto,
+    Open,
+    Disc(PathBuf),
+}
+
+/// A disc on the shelf: what it is, and where.
+#[derive(Clone, Debug)]
+pub struct ShelfDisc {
+    pub label: String,
+    pub kind: String,
+    pub path: PathBuf,
 }
 
 impl Drive {
     /// Start watching. `fixed` comes from --bay-a.
     pub fn start(fixed: Option<PathBuf>) -> Drive {
         let shared = Arc::new(Mutex::new((0u64, BayA::Reading, None)));
-        let s = shared.clone();
+        let tray = Arc::new(Mutex::new((0u64, Tray::Auto)));
+        let (s, t, f) = (shared.clone(), tray.clone(), fixed.clone());
         std::thread::Builder::new()
             .name("bay-a".into())
-            .spawn(move || watch(fixed, s))
+            .spawn(move || watch(f, s, t))
             .expect("bay A thread");
-        Drive { shared }
+        Drive { shared, tray, fixed }
     }
 
-    /// A drive that never reports a disc (for tests).
+    /// A drive that never reports a disc until the virtual tray is used
+    /// (for tests).
     pub fn none() -> Drive {
-        Drive { shared: Arc::new(Mutex::new((1, BayA::NoDrive, None))) }
+        let shared = Arc::new(Mutex::new((1, BayA::NoDrive, None)));
+        let tray = Arc::new(Mutex::new((0u64, Tray::Auto)));
+        let (s, t) = (shared.clone(), tray.clone());
+        std::thread::Builder::new()
+            .name("bay-a".into())
+            .spawn(move || watch_virtual_only(s, t))
+            .expect("bay A thread");
+        Drive { shared, tray, fixed: None }
+    }
+
+    pub fn set_tray(&self, t: Tray) {
+        let mut g = self.tray.lock().unwrap();
+        g.0 += 1;
+        g.1 = t;
+    }
+
+    pub fn tray(&self) -> Tray {
+        self.tray.lock().unwrap().1.clone()
+    }
+
+    /// Whether a real drive (or --bay-a) is there to go back to.
+    pub fn has_real(&self) -> bool {
+        self.fixed.is_some() || find_device().is_some()
+    }
+
+    /// The discs on the shelf.
+    pub fn shelf(&self) -> Vec<ShelfDisc> {
+        // the user's shelf, then the discs that come with the app
+        let user = std::env::var_os("TANDEM_SHELF").map(PathBuf::from).or_else(|| crate::config::data_dir().map(|d| d.join("discs")));
+        let builtin = std::env::var_os("TANDEM_SHELF_BUILTIN").map(PathBuf::from);
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for (k, d) in [user, builtin].iter().enumerate() {
+            let Some(d) = d else { continue };
+            if k == 0 {
+                let _ = std::fs::create_dir_all(d);
+            }
+            if let Ok(rd) = std::fs::read_dir(d) {
+                let mut found: Vec<PathBuf> =
+                    rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("iso"))).collect();
+                found.sort();
+                paths.extend(found);
+            }
+        }
+        if let Some(f) = &self.fixed {
+            if !f.starts_with("/dev") && !paths.contains(f) {
+                paths.push(f.clone());
+            }
+        }
+        paths
+            .into_iter()
+            .filter_map(|p| {
+                let (label, kind) = match probe(&source_for(&p), None) {
+                    BayA::Loaded(Disc::Game { manifest, .. }) => (manifest.title, "Game disc".to_string()),
+                    BayA::Loaded(Disc::Audio { tracks }) => (shelf_name(&p), format!("Audio CD · {} tracks", tracks.len())),
+                    BayA::Loaded(Disc::DvdVideo { label }) => (label, "DVD Video".to_string()),
+                    BayA::Loaded(Disc::Data { label }) if p.is_file() => (label, "Data disc".to_string()),
+                    _ => return None,
+                };
+                Some(ShelfDisc { label, kind, path: p })
+            })
+            .collect()
     }
 
     /// Current state with a counter that changes whenever it does.
@@ -127,22 +216,68 @@ fn find_device() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
-fn watch(fixed: Option<PathBuf>, shared: Arc<Mutex<(u64, BayA, Option<Source>)>>) {
-    let mut last: Option<(BayA, Option<Source>)> = None;
-    loop {
+/// What a disc image or folder is, read straight away (for tests).
+pub fn probe_path(p: &Path) -> (BayA, Source) {
+    let s = source_for(p);
+    (probe(&s, None), s)
+}
+
+fn shelf_name(p: &Path) -> String {
+    p.file_stem().map(|n| n.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default()
+}
+
+fn watch(fixed: Option<PathBuf>, shared: Arc<Mutex<(u64, BayA, Option<Source>)>>, tray: Arc<Mutex<(u64, Tray)>>) {
+    run_watch(shared, tray, move |last| {
         let src = fixed.as_deref().map(source_for).or_else(|| find_device().map(Source::Device));
         let state = match &src {
             None => BayA::NoDrive,
-            Some(s) => probe(s, last.as_ref().map(|l| &l.0)),
+            Some(s) => probe(s, last),
         };
-        if last.as_ref().map(|l| (&l.0, &l.1)) != Some((&state, &src)) {
-            let mut g = shared.lock().unwrap();
-            g.0 += 1;
-            g.1 = state.clone();
-            g.2 = src.clone();
-            last = Some((state, src));
+        (state, src)
+    })
+}
+
+fn watch_virtual_only(shared: Arc<Mutex<(u64, BayA, Option<Source>)>>, tray: Arc<Mutex<(u64, Tray)>>) {
+    run_watch(shared, tray, |_| (BayA::NoDrive, None))
+}
+
+/// Polls the real drive about once a second; the virtual tray answers
+/// within a quarter second, with a spin-up while a disc is "read".
+fn run_watch(shared: Arc<Mutex<(u64, BayA, Option<Source>)>>, tray: Arc<Mutex<(u64, Tray)>>, mut real: impl FnMut(Option<&BayA>) -> (BayA, Option<Source>)) {
+    let mut last: Option<(BayA, Option<Source>)> = None;
+    let mut seen = u64::MAX;
+    let mut tick = 0u32;
+    let mut spin_until: Option<std::time::Instant> = None;
+    loop {
+        let (gen, t) = tray.lock().unwrap().clone();
+        let changed = gen != seen;
+        seen = gen;
+        if changed {
+            spin_until = matches!(t, Tray::Disc(_)).then(|| std::time::Instant::now() + Duration::from_millis(1400));
         }
-        std::thread::sleep(Duration::from_millis(1000));
+        let spinning = spin_until.is_some_and(|u| std::time::Instant::now() < u);
+        let next = match &t {
+            Tray::Auto if changed || tick % 4 == 0 => Some(real(if changed { None } else { last.as_ref().map(|l| &l.0) })),
+            Tray::Auto => None,
+            Tray::Open => Some((BayA::TrayOpen, None)),
+            Tray::Disc(_) if spinning => Some((BayA::Reading, None)),
+            Tray::Disc(p) => {
+                let s = source_for(p);
+                let reuse = !changed && matches!(last.as_ref(), Some((BayA::Loaded(_), Some(ls))) if *ls == s);
+                Some(if reuse { last.clone().unwrap() } else { (probe(&s, None), Some(s)) })
+            }
+        };
+        if let Some((state, src)) = next {
+            if last.as_ref().map(|l| (&l.0, &l.1)) != Some((&state, &src)) {
+                let mut g = shared.lock().unwrap();
+                g.0 += 1;
+                g.1 = state.clone();
+                g.2 = src.clone();
+                last = Some((state, src));
+            }
+        }
+        tick = tick.wrapping_add(1);
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 

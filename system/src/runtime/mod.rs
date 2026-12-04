@@ -77,6 +77,11 @@ pub struct Hw {
     pub(crate) lcd_next: Option<Vec<u8>>,
     /// Whether the game has ever drawn to the LCD.
     pub lcd_used: bool,
+    /// Bay A as the game sees it (lumen::bay) and a change counter.
+    pub bay: i32,
+    pub bay_changes: i32,
+    /// An audio CD's player while one is in Bay A.
+    pub cd: Option<crate::cdaudio::CdPlayer>,
 }
 
 impl Hw {
@@ -403,6 +408,28 @@ fn define(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         hw.conduit.status(ch)
     });
     sync!(l, "conduit_result", |c, hw, ch: u32| hw.conduit.result(ch) as i32);
+
+    // ---- Bay A state and the CD input
+    sync!(l, "bay_state", |c, hw| hw.bay);
+    sync!(l, "bay_changes", |c, hw| hw.bay_changes);
+    sync!(l, "cd_tracks", |c, hw| hw.cd.as_ref().map(|p| p.tracks.len() as i32).unwrap_or(0));
+    sync!(l, "cd_track_length", |c, hw, t: u32| hw.cd.as_ref().and_then(|p| p.tracks.get(t as usize)).map(|t| t.seconds()).unwrap_or(0.0));
+    sync!(l, "cd_play", |c, hw, t: u32| {
+        let Some(p) = &mut hw.cd else { return -1 };
+        if t as usize >= p.tracks.len() {
+            return -1;
+        }
+        p.play(t as usize);
+        0
+    });
+    sync!(l, "cd_stop", |c, hw| {
+        if let Some(p) = &mut hw.cd {
+            p.stop();
+        }
+    });
+    sync!(l, "cd_volume", |c, hw, v: f32| hw.chorus.cd_volume = v.clamp(0.0, 1.0));
+    sync!(l, "cd_track", |c, hw| hw.cd.as_ref().and_then(|p| p.position()).map(|p| p.0 as i32).unwrap_or(-1));
+    sync!(l, "cd_time", |c, hw| hw.cd.as_ref().and_then(|p| p.position()).map(|p| p.1).unwrap_or(0.0));
 
     // ---- saves (internal flash)
     sync!(l, "save_write", |c, hw, np: u32, nl: u32, ptr: u32, len: u32| {

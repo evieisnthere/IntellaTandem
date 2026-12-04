@@ -131,7 +131,10 @@ fn ball_pit(l: &mut Level, c: Vec3, half: f32, rows: usize) {
         for j in 0..rows {
             let r = 0.38 + ((i * 7 + j * 3) % 4) as f32 * 0.04;
             let p = c + vec3(-half + step * (i as f32 + 0.5), r, -half + step * (j as f32 + 0.5));
-            l.balls.push(Ball::new(p, r, COLORS[(i * 3 + j * 5) % COLORS.len()]));
+            let mut b = Ball::new(p, r, COLORS[(i * 3 + j * 5) % COLORS.len()]);
+            // one golden marble, somewhere in the middle
+            b.golden = i == rows / 2 + 1 && j == rows / 2 - 1;
+            l.balls.push(b);
         }
     }
 }
@@ -260,6 +263,36 @@ fn hub() -> Level {
     l.hint(vec3(-26.0, 0.0, 21.0), 1.8, "THE BALL PIT: EVERY MARBLE IS SIMULATED");
     bowling(&mut l, vec3(11.0, 0.0, -30.0));
     marble_run(&mut l, vec3(-34.0, 0.0, -14.0), false, false, [0.5, 0.95, 0.6]);
+    // a secret: invisible steps west off the heatsink to the developers' ledge
+    l.hint(vec3(-17.9, 3.0, 14.0), 1.5, "THE HEATSINK HUMS... SOMETHING IS OUT TO THE WEST");
+    for (k, (x, y, z)) in [(-24.6, 3.6, 14.0), (-27.2, 4.3, 14.6), (-29.8, 5.0, 15.2)].iter().enumerate() {
+        let i = l.block(vec3(*x, *y, *z), 1.1, 1.1, 0.4, Mat::Tile, [0.3, 0.85, 1.0]);
+        l.kind(i, Kind::Ghost);
+        l.bit(vec3(*x, y + 0.8, *z));
+        let _ = k;
+    }
+    l.block(vec3(-33.6, 5.6, 15.6), 2.3, 2.3, 0.6, Mat::Panel, [0.3, 0.3, 0.36]);
+    l.hint(vec3(-33.6, 5.6, 15.6), 2.3, "INTELLA STUDIOS WAS HERE. THANKS FOR LOOKING, HI MUM!");
+    l.bit_ring(vec3(-33.6, 6.4, 15.6), 1.4, 12);
+    l.deco.push(Deco::Beam { pos: vec3(-33.6, 5.6, 15.6), h: 6.0, color: [1.0, 0.8, 0.4] });
+    // Bay B hardware shows up on the Mainboard too
+    let bay_b = tandem::bay_b();
+    if bay_b == tandem::lumen::bay_b::HDD {
+        let i = l.add(vec3(30.0, 0.5, 31.0), Shape::Cyl { r: 3.0, h: 0.5, segs: 40 }, Mat::Disc, WHITE);
+        l.moving(i, Motion::Spin { rate: 1.4 });
+        l.bit_on(i, vec3(2.0, 0.8, 0.0));
+        l.bit_on(i, vec3(-2.0, 0.8, 0.0));
+        l.hint(vec3(30.0, 0.5, 26.5), 1.5, "HDD MODULE IN BAY B: ITS PLATTER SPINS AT 7200 RPM (ROUGHLY)");
+    }
+    if bay_b == tandem::lumen::bay_b::NETWORK || bay_b == tandem::lumen::bay_b::OVERDRIVE {
+        l.cyl(vec3(-35.0, 6.0, 35.0), 0.25, 6.0, Mat::Metal, STEEL);
+        l.cyl(vec3(-35.0, 0.3, 35.0), 1.2, 0.3, Mat::Metal, DARK);
+        l.lamp(vec3(-35.0, 6.4, 35.0), 2.5, [1.0, 0.3, 0.3]);
+        l.hint(vec3(-35.0, 0.0, 35.0), 2.2, "NETWORK MODULE DETECTED. HELLO, WORLD!");
+    }
+    if bay_b == tandem::lumen::bay_b::DVD {
+        l.hint(vec3(0.0, 0.0, 9.0), 1.6, "A DVD MODULE! TWO DISCS AT ONCE. PIP IS IMPRESSED");
+    }
     l.checkpoints.push(l.spawn);
     l
 }
@@ -495,6 +528,7 @@ fn pad() -> Level {
     let face = [(0.0, -6.5, [0.2, 0.85, 0.75]), (2.0, -8.5, [1.0, 0.7, 0.2]), (-2.0, -8.5, [0.95, 0.4, 0.4]), (0.0, -10.5, [0.65, 0.45, 1.0])];
     for (x, z, c) in face {
         let i = l.cyl(vec3(x, 0.3, z), 0.9, 0.5, Mat::Panel, c);
+        l.face_pads.push(i);
         l.kind(i, Kind::Bounce(if x == 0.0 && z < -10.0 { 22.0 } else { 15.0 }));
     }
     l.hint(vec3(0.0, 0.0, -5.0), 3.0, "THE BUTTONS ARE SPRINGS: THE BACK ONE GOES HIGHEST");

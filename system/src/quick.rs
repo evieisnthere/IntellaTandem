@@ -1,11 +1,12 @@
 //! The quick menu: Home key or the guide button, from anywhere in the shell.
-//! Switch profile, read recent notifications, start the screensaver,
-//! restart or power off.
+//! Switch profile, read recent notifications, open Bay A's tray and insert
+//! a disc from the shelf, start the screensaver, restart or power off.
 
 use tiny_skia::{Color, GradientStop, LinearGradient, Paint, Pixmap, Point, Rect, SpreadMode, Transform};
 
 use crate::art::{self, Art};
 use crate::audio::Audio;
+use crate::drive::{Drive, Tray};
 use crate::gfx::{self, Align, Rgba, Text, Weight, H, W};
 use crate::input::Action;
 use crate::profiles::Profile;
@@ -18,12 +19,15 @@ pub enum QuickEvent {
     Restart,
     PowerOff,
     QuitGame,
+    Tray(Tray),
 }
 
 enum Level {
     Main,
     Profiles(Vec<Profile>, Vec<Art>),
     Notes(Vec<String>),
+    /// Bay A: (label, detail, what the tray does).
+    Shelf(Vec<(String, String, Tray)>),
 }
 
 pub struct Quick {
@@ -35,7 +39,7 @@ pub struct Quick {
     header: Option<(String, Art)>,
 }
 
-const MAIN: [&str; 6] = ["Quit Game", "Switch Profile", "Notifications", "Screensaver", "Restart", "Power Off"];
+const MAIN: [&str; 7] = ["Quit Game", "Bay A", "Switch Profile", "Notifications", "Screensaver", "Restart", "Power Off"];
 const PANEL_W: f32 = 250.0;
 
 impl Quick {
@@ -72,6 +76,7 @@ impl Quick {
             Level::Main => self.main().len(),
             Level::Profiles(p, _) => p.len(),
             Level::Notes(_) => 0,
+            Level::Shelf(l) => l.len(),
         }
     }
 
@@ -79,7 +84,7 @@ impl Quick {
         150.0 + i as f32 * 34.0
     }
 
-    pub fn handle(&mut self, a: Action, audio: &Audio, history: &[String]) -> Option<QuickEvent> {
+    pub fn handle(&mut self, a: Action, audio: &Audio, history: &[String], drive: &Drive) -> Option<QuickEvent> {
         if self.closing {
             return None;
         }
@@ -121,7 +126,11 @@ impl Quick {
                     self.closing = true;
                     return Some(QuickEvent::Close);
                 }
-                self.sel = if matches!(self.level, Level::Profiles(..)) { 0 } else { 1 } + self.in_game as usize;
+                self.sel = match self.level {
+                    Level::Shelf(_) => 0,
+                    Level::Profiles(..) => 1,
+                    _ => 2,
+                } + self.in_game as usize;
                 self.level = Level::Main;
             }
             Action::Confirm => {
@@ -132,6 +141,24 @@ impl Quick {
                             return Some(QuickEvent::QuitGame);
                         }
                         1 => {
+                            let tray = drive.tray();
+                            let mut rows = Vec::new();
+                            if tray != Tray::Open {
+                                rows.push(("Open the tray".to_string(), "Take the disc out".to_string(), Tray::Open));
+                            }
+                            for d in drive.shelf() {
+                                let here = tray == Tray::Disc(d.path.clone());
+                                let detail = if here { format!("{} · in Bay A", d.kind) } else { d.kind };
+                                rows.push((d.label, detail, Tray::Disc(d.path)));
+                            }
+                            if drive.has_real() && tray != Tray::Auto {
+                                rows.push(("Use the disc drive".to_string(), "Swap discs by hand".to_string(), Tray::Auto));
+                            }
+                            self.level = Level::Shelf(rows);
+                            self.sel = 0;
+                            ui::open_sound(audio);
+                        }
+                        2 => {
                             let list = Profile::list();
                             if list.is_empty() {
                                 ui::thud(audio);
@@ -142,15 +169,15 @@ impl Quick {
                             self.sel = 0;
                             ui::open_sound(audio);
                         }
-                        2 => {
+                        3 => {
                             self.level = Level::Notes(history.to_vec());
                             ui::open_sound(audio);
                         }
-                        3 => {
+                        4 => {
                             self.closing = true;
                             return Some(QuickEvent::Screensaver);
                         }
-                        4 => {
+                        5 => {
                             self.closing = true;
                             return Some(QuickEvent::Restart);
                         }
@@ -166,6 +193,12 @@ impl Quick {
                         return Some(QuickEvent::SignIn(p));
                     }
                     Level::Notes(_) => {}
+                    Level::Shelf(rows) => {
+                        let Some(row) = rows.get(self.sel) else { return None };
+                        ui::confirm_sound(audio);
+                        self.closing = true;
+                        return Some(QuickEvent::Tray(row.2.clone()));
+                    }
                 }
             }
             _ => {}
@@ -207,6 +240,7 @@ impl Quick {
             Level::Main => "Quick Menu",
             Level::Profiles(..) => "Switch Profile",
             Level::Notes(_) => "Notifications",
+            Level::Shelf(_) => "Bay A",
         };
         text.draw(pix, Weight::Medium, heading, 12.0, lx, 122.0, Rgba(160, 190, 240, 255).alpha(a), Align::Left);
         match &self.level {
@@ -218,6 +252,17 @@ impl Quick {
             Level::Profiles(list, arts) => {
                 for (i, p) in list.iter().enumerate() {
                     self.row(pix, text, i, &p.name, Some(&arts[i]), lx, a);
+                }
+            }
+            Level::Shelf(rows) => {
+                if rows.len() <= 1 {
+                    text.draw(pix, Weight::Regular, "Put disc folders or .iso images in", 11.0, lx, Self::row_y(rows.len()) + 4.0, Rgba::WHITE.alpha(0.55 * a), Align::Left);
+                    text.draw(pix, Weight::Regular, "the shelf folder to insert them here", 11.0, lx, Self::row_y(rows.len()) + 18.0, Rgba::WHITE.alpha(0.55 * a), Align::Left);
+                }
+                for (i, (label, detail, _)) in rows.iter().take(9).enumerate() {
+                    let short: String = label.chars().take(24).collect();
+                    self.row(pix, text, i, &short, None, lx, a);
+                    text.draw(pix, Weight::Regular, detail, 10.0, lx + 2.0, Self::row_y(i) + 13.0, Rgba::WHITE.alpha(0.45 * a), Align::Left);
                 }
             }
             Level::Notes(notes) => {

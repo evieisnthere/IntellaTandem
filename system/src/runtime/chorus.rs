@@ -32,6 +32,12 @@ pub struct Chorus {
     pub voices: [Voice; hw::VOICES as usize],
     pub stream: Stream,
     pub master: f32,
+    /// The CD input: an audio CD's tracks at 44.1 kHz, resampled and mixed
+    /// in after the voices.
+    pub cd: Option<Stream>,
+    pub cd_volume: f32,
+    cd_gain: f32,
+    cd_frac: f64,
 }
 
 const STEPS: [i32; 89] = [
@@ -117,7 +123,7 @@ impl Chorus {
     pub fn new() -> Chorus {
         let stream = new_stream(hw::AUDIO_HZ as f32);
         stream.lock().unwrap().gain = 1.0;
-        Chorus { voices: [Voice { vol: 1.0, pitch: 1.0, ..Voice::default() }; hw::VOICES as usize], stream, master: 1.0 }
+        Chorus { voices: [Voice { vol: 1.0, pitch: 1.0, ..Voice::default() }; hw::VOICES as usize], stream, master: 1.0, cd: None, cd_volume: 1.0, cd_gain: 0.0, cd_frac: 0.0 }
     }
 
     /// `len` is in bytes, as the game sees its buffer.
@@ -208,6 +214,31 @@ impl Chorus {
                     }
                 }
             }
+        }
+        if let Some(cd) = &self.cd {
+            let mut c = cd.lock().unwrap();
+            let step = 44_100.0 / hw::AUDIO_HZ as f64;
+            // a short ramp on volume changes
+            let ramp = 1.0 / (hw::AUDIO_HZ as f32 * 0.05);
+            let mut consumed = 0u64;
+            for o in out.iter_mut() {
+                if c.paused || c.frames.len() < 2 {
+                    break;
+                }
+                let f = self.cd_frac as f32;
+                let (a, b) = (c.frames[0], c.frames[1]);
+                let g = self.cd_gain * 2.0;
+                o[0] += (a[0] + (b[0] - a[0]) * f) * g;
+                o[1] += (a[1] + (b[1] - a[1]) * f) * g;
+                self.cd_gain += (self.cd_volume - self.cd_gain).clamp(-ramp, ramp);
+                self.cd_frac += step;
+                while self.cd_frac >= 1.0 {
+                    self.cd_frac -= 1.0;
+                    c.frames.pop_front();
+                    consumed += 1;
+                }
+            }
+            c.consumed += consumed;
         }
         let m = self.master * 0.5;
         let mut s = self.stream.lock().unwrap();

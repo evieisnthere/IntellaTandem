@@ -5,6 +5,7 @@
 //!     intella-tandem              fullscreen, as the TV
 //!     intella-tandem --windowed   in a window (for development)
 //!     intella-tandem --bay-a PATH  use a device, disc image or folder as Bay A
+//!     intella-tandem --list-shelf  the discs the virtual tray can insert
 //!                                 (default: the computer's own drive)
 //!     intella-tandem --capture DIR
 //!                                 headless: run a scripted session and write
@@ -332,6 +333,14 @@ fn capture(dir: &str) {
         Real(1.5), Wait(1.0), Do(Down), Wait(0.6), Shot("i01_install_item"), Do(Confirm), Real(0.3), Wait(0.2),
         Shot("i02_copying"), Real(1.0), Wait(1.0), Shot("i03_installed"), Do(Down), Wait(0.6), Shot("i04_games"),
     ];
+    // the virtual tray: insert PIP from the shelf, play, swap in a music CD
+    let tray = [
+        Real(0.5), Wait(1.0), Do(Home), Wait(0.5), Shot("t01_quick_menu"), Do(Confirm), Wait(0.5), Shot("t02_shelf"),
+        Do(Down), Do(Down), Do(Confirm), Real(2.2), Wait(0.5), Shot("t03_pip_inserted"), Do(Confirm), Wait(3.0), Real(1.0),
+        Wait(2.0), Shot("t04_pip_title"), Do(Start), Wait(2.0), Shot("t05_pip_hub"), Do(Home), Wait(0.4), Do(Down),
+        Do(Confirm), Wait(0.5), Shot("t06_shelf_in_game"), Do(Down), Do(Down), Do(Down), Do(Confirm), Real(2.2), Wait(1.0),
+        Shot("t07_music_cd_in_game"), Real(2.0), Wait(1.0), Shot("t08_cd_playing"),
+    ];
     let main_script = [
         Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),
         Wait(4.6), Shot("03_setup_hardware"), Wait(2.0), Do(Confirm), Wait(0.5), Shot("04_setup_language"),
@@ -347,19 +356,20 @@ fn capture(dir: &str) {
         Do(Back), Do(Back), Wait(0.5), Do(Up), Do(Up), Wait(0.4), Do(Confirm), Wait(0.6), Shot("17_profiles"),
         Do(Confirm), Wait(0.6), Shot("18_profile_edit"), Do(Back), Do(Down), Do(Confirm), Wait(0.5), Type("Sam"),
         Wait(0.3), Shot("19_new_profile_osk"), Do(Start), Wait(0.8), Shot("20_profile_created"), Do(Back),
-        Wait(0.6), Do(Home), Wait(0.5), Shot("21_quick_menu"), Do(Confirm), Wait(0.4), Shot("22_quick_switch"),
+        Wait(0.6), Do(Home), Wait(0.5), Shot("21_quick_menu"), Do(Down), Do(Confirm), Wait(0.4), Shot("22_quick_switch"),
         Do(Down), Do(Confirm), Wait(0.8), Shot("23_switched"), Wait(4.5), Do(Down), Do(Down), Do(Down),
         Do(Down), Do(Down), Do(Down), Do(Down), Wait(0.5), Do(Confirm), Wait(0.6), Shot("24_hardware"), Do(Confirm), Wait(0.2), Do(Down),
         Do(Down), Wait(0.3), Shot("25_bay_b_picker"), Do(Confirm), Wait(0.4), Shot("26_power_cycle_dialog"),
         Do(Left), Do(Confirm), Wait(0.12), Shot("27_power_off_squash"), Wait(0.3), Shot("28_power_off_line"),
         Wait(1.3), Wait(6.0), Shot("29_rebooted_home"), Do(HostMenu), Wait(0.2), Shot("30_host_menu"), Do(Back),
-        Do(Home), Wait(0.3), Do(Up), Do(Down), Do(Down), Do(Confirm), Wait(2.5), Shot("31_screensaver"),
+        Do(Home), Wait(0.3), Do(Up), Do(Down), Do(Down), Do(Down), Do(Confirm), Wait(2.5), Shot("31_screensaver"),
     ];
     let script: Vec<S> = match which.as_str() {
         "media" => setup.into_iter().chain(media).collect(),
         "dvd" => setup.into_iter().chain(dvd).collect(),
         "store" => setup.into_iter().chain(store).collect(),
         "install" => setup.into_iter().chain(install).collect(),
+        "tray" => setup.into_iter().chain(tray).collect(),
         _ => main_script.into_iter().collect(),
     };
     let dt = 1.0 / 60.0;
@@ -414,8 +424,16 @@ fn main() {
         run_game(&args[i + 1..]);
         return;
     }
+    if args.iter().any(|a| a == "--list-shelf") {
+        // what the quick menu's Bay A page would offer
+        let d = drive::Drive::none();
+        for disc in d.shelf() {
+            println!("{:32} {:24} {}", disc.label, disc.kind, disc.path.display());
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR]");
+        println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR] [--list-shelf]");
         return;
     }
     let bay_a = args.iter().position(|a| a == "--bay-a").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
@@ -473,7 +491,15 @@ fn run_game(args: &[String]) {
             Some((a.parse().ok()?, b.parse().ok()?, bits))
         })
         .collect();
+    // Bay A swaps during the run: "FRAME:open", "FRAME:empty", "FRAME:game"
+    // (the game's own disc again) or "FRAME:PATH" (another disc or CD).
+    let swaps: Vec<(u64, String)> = std::env::var("TANDEM_SWAP")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| p.split_once(':').and_then(|(f, w)| Some((f.parse().ok()?, w.to_string()))))
+        .collect();
     let src = if disc.is_dir() { drive::Source::Folder(disc.clone()) } else { drive::Source::Image(disc.clone()) };
+    let mut bay: (drive::BayA, Option<drive::Source>) = (drive::probe_path(&disc).0, Some(src.clone()));
     let text = drive::read_source_file(&src, "TANDEM.TOML").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let manifest: drive::GameManifest = toml::from_str(&text).unwrap_or_default();
     let (audio, mut offline) = audio::Audio::offline();
@@ -494,6 +520,21 @@ fn run_game(args: &[String]) {
         let mut pad = PadState { buttons: bits, axes: [0; 6] };
         if bits & lumen::pad::LEFT != 0 { pad.axes[0] = -127; }
         if bits & lumen::pad::RIGHT != 0 { pad.axes[0] = 127; }
+        if bits & lumen::pad::UP != 0 { pad.axes[1] = -127; }
+        if bits & lumen::pad::DOWN != 0 { pad.axes[1] = 127; }
+        for (_, what) in swaps.iter().filter(|s| s.0 == f) {
+            bay = match what.as_str() {
+                "open" => (drive::BayA::TrayOpen, None),
+                "empty" => (drive::BayA::Empty, None),
+                "game" => (drive::probe_path(&disc).0, Some(src.clone())),
+                p => {
+                    let (b, s) = drive::probe_path(std::path::Path::new(p));
+                    (b, Some(s))
+                }
+            };
+            println!("frame {f}: Bay A now {:?}", std::mem::discriminant(&bay.0));
+        }
+        screen.sync_bay(&bay.0, bay.1.as_ref());
         if bits & lumen::pad::R2 != 0 { pad.axes[5] = 255; }
         screen.tick(1.0 / 60.0, pad, &audio);
         offline.run(1.0 / 60.0);

@@ -2,10 +2,13 @@
 //! moving between areas, the HUD and the saves.
 
 use tandem::cmd;
-use tandem::disc;
+use tandem::disc::{self, cd, Bay, DmaBuf, Status};
 use tandem::gpu::Texture;
 use tandem::math::{vec3, Mat4, Vec3};
 use tandem::{buttons, Pad};
+
+#[path = "eggs.rs"]
+mod eggs;
 
 use crate::audio::{Audio, Fx};
 use crate::gfx::{self, rgba, Align, Font, Gfx, Mesh, Pass, V};
@@ -199,15 +202,15 @@ fn build_scene(level: &Level) -> Scene {
 struct Props {
     bit: Mesh,
     capsule: Mesh,
-    capsule_ring: Mesh,
     core: Mesh,
-    core_ring: Mesh,
     bug_body: Mesh,
     bug_eye: Mesh,
     bug_leg: Mesh,
     balls: Vec<Mesh>,
     artifacts: Vec<Mesh>,
     pip: Model,
+    car: Mesh,
+    gold_ball: Mesh,
 }
 
 use crate::physics::COLORS as BALL_COLORS;
@@ -270,15 +273,15 @@ impl Props {
         Props {
             bit: mesh::octahedron(0.2, 0.3, rgba(0.4, 1.0, 1.0, 1.0)),
             capsule,
-            capsule_ring: mesh::strip(vec3(-0.6, 0.0, 0.0), vec3(0.6, 0.0, 0.0), 1.2, rgba(1.0, 0.85, 0.4, 1.0)),
             core: mesh::sphere(Vec3::ZERO, 0.7, 18, 12, rgba(1.0, 1.0, 1.0, 1.0)),
-            core_ring: mesh::strip(vec3(-1.6, 0.0, 0.0), vec3(1.6, 0.0, 0.0), 3.2, rgba(1.0, 1.0, 1.0, 1.0)),
             bug_body: mesh::ellipsoid(Vec3::ZERO, vec3(0.42, 0.3, 0.5), 12, 8, rgba(0.85, 0.2, 0.5, 1.0)),
             bug_eye: mesh::sphere(Vec3::ZERO, 0.09, 6, 4, rgba(1.0, 0.95, 0.4, 1.0)),
             bug_leg: mesh::cuboid(Vec3::ZERO, 0.04, 0.04, 0.3, rgba(0.25, 0.1, 0.2, 1.0), mesh::TILE),
             balls: BALL_COLORS.iter().map(|c| mesh::sphere(Vec3::ZERO, 1.0, 12, 8, gfx::rgb3(*c))).collect(),
             artifacts: (0..8).map(artifact_mesh).collect(),
             pip: Model::new(),
+            car: eggs::car_mesh(),
+            gold_ball: mesh::sphere(Vec3::ZERO, 1.0, 14, 10, rgba(1.0, 0.75, 0.3, 1.0)),
         }
     }
 }
@@ -315,6 +318,8 @@ enum Phase {
     Arriving(f32),
     Cheer(f32),
     Ending(f32),
+    /// At a loading point: the area's data is being found (see `Load`).
+    Loading(Zone, Zone),
 }
 
 struct Area {
@@ -418,13 +423,88 @@ pub struct Game {
     prev: Pad,
     pause: Option<usize>,
     title_t: f32,
+    /// A loading point in progress (between areas).
+    load: Load,
+    bay_seen: u32,
+    bay: Bay,
+    /// A music CD is playing in place of the game's music.
+    cd_on: bool,
+    cd_track: u32,
+    /// Songs copied to flash (by zone index).
+    flash: u8,
+    eggs: Eggs,
+}
+
+/// Getting an area's data into RAM at a loading point.
+enum Load {
+    Idle,
+    /// Ready to look for it: RAM, then flash, then the disc.
+    Start,
+    Reading(DmaBuf, f32),
+    /// Waiting for the PIP disc to go back in.
+    Insert(f32),
+}
+
+/// Easter eggs and silly things (see `eggs`).
+#[derive(Default)]
+pub struct Eggs {
+    pub code: Vec<u32>,
+    pub idle: f32,
+    pub dock_spin: f32,
+    pub dock_prev: Option<f32>,
+    pub dock_done: bool,
+    pub falls: u32,
+    pub car_gone: Option<f32>,
+    pub golden_home: bool,
+    pub gold: bool,
+    pub season_shown: bool,
+}
+
+/// Whether the game's files can be read right now: always when installed,
+/// otherwise only with its disc in Bay A.
+fn can_read() -> bool {
+    tandem::source() != tandem::lumen::source::DISC || disc::bay() == Bay::Game
+}
+
+/// A song's name in flash.
+fn flash_name(path: &str) -> String {
+    format!("song-{}", path.trim_start_matches("SND/").trim_end_matches(".ADP"))
+}
+
+const SONG_ZONES: [Zone; 5] = [Zone::Hub, Zone::Clock, Zone::Disc, Zone::Forge, Zone::Pad];
+
+/// Which songs are in flash.
+fn flash_mask() -> u8 {
+    let mut m = 0;
+    for z in SONG_ZONES {
+        if tandem::save::read(&flash_name(z.song())).is_some_and(|b| b.len() > 1024) {
+            m |= 1 << z.index();
+        }
+    }
+    m
+}
+
+fn bay_text(b: Bay) -> &'static str {
+    match b {
+        Bay::Empty => "BAY A IS EMPTY",
+        Bay::Open => "THE TRAY IS OPEN",
+        Bay::Reading => "READING THE DISC...",
+        Bay::Game => "PIP DISC FOUND",
+        Bay::Audio => "THAT'S A MUSIC CD: SWAP IN THE PIP DISC",
+        Bay::Other => "THAT'S A DIFFERENT DISC",
+    }
 }
 
 pub fn run() {
     tandem::log("PIP booting");
     let mut g = Gfx::new();
     let (tex, fonts) = load(&mut g);
-    let audio = Audio::new(|n| load_file(&mut g, n, 1.0));
+    let mut audio = Audio::new(|n| load_file(&mut g, n, 1.0));
+    let flash = flash_mask();
+    let hub = Zone::Hub.song();
+    let bytes = if flash & (1 << Zone::Hub.index()) != 0 { tandem::save::read(&flash_name(hub)) } else { None };
+    let bytes = bytes.unwrap_or_else(|| load_file(&mut g, hub, 1.0));
+    audio.insert(hub, &bytes);
     let mut game = Game {
         g,
         tex,
@@ -438,8 +518,16 @@ pub fn run() {
         prev: Pad::default(),
         pause: None,
         title_t: 0.0,
+        load: Load::Idle,
+        bay_seen: disc::bay_changes(),
+        bay: disc::bay(),
+        cd_on: false,
+        cd_track: 0,
+        flash,
+        eggs: Eggs::default(),
     };
     game.audio.song(Zone::Hub.song());
+    game.on_arrive();
     loop {
         let pad = Pad::read();
         game.update(&pad, 1.0 / 60.0);
@@ -449,18 +537,20 @@ pub fn run() {
     }
 }
 
-const PAUSE_ITEMS: [&str; 3] = ["RESUME", "BACK TO THE MAINBOARD", "RESTART AT CHECKPOINT"];
+const PAUSE_ITEMS: [&str; 4] = ["RESUME", "BACK TO THE MAINBOARD", "RESTART AT CHECKPOINT", "COPY MUSIC TO FLASH"];
 
 impl Game {
     fn update(&mut self, pad: &Pad, dt: f32) {
         let prev = self.prev.clone();
         let pressed = |b| pad.pressed(&prev, b);
         self.audio.update(dt);
+        self.watch_bay(pad, &prev);
         match self.phase {
             Phase::Title => {
                 self.title_t += dt;
                 self.area.time += dt;
                 self.step_world(dt);
+                self.title_code(pad, &prev);
                 if pressed(buttons::START) || pressed(buttons::I) {
                     self.audio.play(Fx::Select);
                     self.phase = Phase::Play;
@@ -472,13 +562,15 @@ impl Game {
                 let t = t + dt;
                 self.step_world(dt);
                 if t >= 0.6 {
-                    let from = self.area.level.zone;
-                    self.area = new_area(to, if to == Zone::Hub { Some(from) } else { None });
-                    self.audio.song(to.song());
-                    self.phase = Phase::Arriving(0.0);
+                    self.phase = Phase::Loading(to, self.area.level.zone);
+                    self.load = Load::Start;
                 } else {
                     self.phase = Phase::Leaving(t, to);
                 }
+                return;
+            }
+            Phase::Loading(to, from) => {
+                self.loading(to, from, &prev, pad, dt);
                 return;
             }
             Phase::Arriving(t) => {
@@ -534,6 +626,7 @@ impl Game {
                         let a = &mut self.area;
                         a.pip.respawn(a.respawn, a.respawn_facing);
                     }
+                    3 => self.copy_to_flash(),
                     _ => {}
                 }
             }
@@ -548,6 +641,185 @@ impl Game {
         }
         self.audio.music_volume(0.8);
         self.play(pad, dt);
+    }
+
+    /// A loading point: the area's music from RAM, flash or the disc. Only
+    /// the disc needs the disc, so with everything cached a music CD can
+    /// stay in Bay A for the whole game.
+    fn loading(&mut self, to: Zone, from: Zone, prev: &Pad, pad: &Pad, dt: f32) {
+        let path = to.song();
+        let mut done = false;
+        match &mut self.load {
+            Load::Idle | Load::Start => {
+                if self.audio.has(path) {
+                    done = true;
+                } else if self.flash & (1 << to.index()) != 0 {
+                    match tandem::save::read(&flash_name(path)) {
+                        Some(b) => {
+                            self.audio.insert(path, &b);
+                            done = true;
+                        }
+                        None => self.flash &= !(1 << to.index()),
+                    }
+                } else if can_read() {
+                    self.load = match disc::open(path) {
+                        Some(f) => {
+                            let mut buf = DmaBuf::new(f.size as usize);
+                            if disc::read(2, f, 0, f.size, buf.as_ptr(), false) {
+                                Load::Reading(buf, 0.0)
+                            } else {
+                                Load::Insert(0.0)
+                            }
+                        }
+                        None => Load::Insert(0.0),
+                    };
+                } else {
+                    self.load = Load::Insert(0.0);
+                }
+            }
+            Load::Reading(buf, t) => {
+                *t += dt;
+                match disc::status(2) {
+                    Status::Busy => {}
+                    Status::Done(_) => {
+                        let b = buf.bytes().to_vec();
+                        self.audio.insert(path, &b);
+                        done = true;
+                    }
+                    // the disc came out mid-read
+                    _ => self.load = Load::Insert(0.0),
+                }
+            }
+            Load::Insert(t) => {
+                *t += dt;
+                if can_read() && *t > 0.3 {
+                    self.load = Load::Start;
+                } else if pad.pressed(prev, buttons::II) {
+                    // give up: back where we were
+                    self.audio.play(Fx::Beep);
+                    self.load = Load::Idle;
+                    self.phase = Phase::Arriving(0.0);
+                    self.area.banner = Some(("THE ZONE NEEDS THE PIP DISC".into(), 2.5));
+                    return;
+                }
+            }
+        }
+        if done {
+            self.load = Load::Idle;
+            self.area = new_area(to, if to == Zone::Hub { Some(from) } else { None });
+            self.audio.song(to.song());
+            self.phase = Phase::Arriving(0.0);
+            self.on_arrive();
+        }
+    }
+
+    /// Bay A changed (a disc in or out), and the music CD's controls.
+    fn watch_bay(&mut self, pad: &Pad, prev: &Pad) {
+        let n = disc::bay_changes();
+        if n != self.bay_seen {
+            self.bay_seen = n;
+            let was = self.bay;
+            self.bay = disc::bay();
+            let a = &mut self.area;
+            match self.bay {
+                Bay::Audio if cd::tracks() > 0 => {
+                    self.cd_track = 0;
+                    self.cd_on = true;
+                    cd::volume(0.9);
+                    cd::play(0);
+                    self.audio.duck(true);
+                    if a.level.zone == Zone::Disc {
+                        a.banner = Some(("HEY! THAT'S NOT OUR DISC!".into(), 3.0));
+                        a.pip.set_face(Face::Ouch, 2.0);
+                    } else {
+                        a.banner = Some((format!("MUSIC CD: {} TRACKS  (L2 R2 SKIP, SELECT SWAPS)", cd::tracks()), 4.0));
+                    }
+                }
+                Bay::Game if was != Bay::Game && self.phase != Phase::Title => {
+                    a.banner = Some(("THE PIP DISC IS BACK".into(), 2.0));
+                }
+                Bay::Open if self.cd_on || was == Bay::Game => {
+                    a.banner = Some(("BAY A OPEN".into(), 1.5));
+                }
+                _ => {}
+            }
+            if self.bay != Bay::Audio && self.cd_on {
+                self.cd_on = false;
+                self.audio.duck(false);
+            }
+        }
+        if self.bay == Bay::Audio && cd::tracks() > 0 && self.pause.is_none() {
+            let n = cd::tracks();
+            if pad.pressed(prev, buttons::SELECT) {
+                self.cd_on = !self.cd_on;
+                self.audio.duck(self.cd_on);
+                if self.cd_on {
+                    cd::play(self.cd_track);
+                    self.area.banner = Some((format!("CD TRACK {}", self.cd_track + 1), 1.5));
+                } else {
+                    cd::stop();
+                    self.area.banner = Some(("GAME MUSIC".into(), 1.5));
+                }
+            }
+            if self.cd_on {
+                if let Some((t, _)) = cd::position() {
+                    self.cd_track = t;
+                }
+                let step = if pad.pressed(prev, buttons::R2) { 1 } else if pad.pressed(prev, buttons::L2) { n - 1 } else { 0 };
+                if step != 0 {
+                    self.cd_track = (self.cd_track + step) % n;
+                    cd::play(self.cd_track);
+                    self.area.banner = Some((format!("CD TRACK {}", self.cd_track + 1), 1.5));
+                }
+            }
+        }
+    }
+
+    /// Copies every song to the console's flash so the game never needs the
+    /// disc for music again (2.9 MB).
+    fn copy_to_flash(&mut self) {
+        let mut missing = 0;
+        let mut full = false;
+        for (k, z) in SONG_ZONES.iter().enumerate() {
+            let bit = 1 << z.index();
+            if self.flash & bit != 0 {
+                continue;
+            }
+            let path = z.song();
+            if !self.audio.has(path) {
+                if !can_read() {
+                    missing += 1;
+                    continue;
+                }
+                let (g, f) = (&mut self.g, &self.fonts);
+                match disc::load(path, || copy_frame(g, f, k)) {
+                    Some(b) => self.audio.insert(path, &b),
+                    None => {
+                        missing += 1;
+                        continue;
+                    }
+                }
+            }
+            copy_frame(&mut self.g, &self.fonts, k);
+            let bytes = self.audio.song_bytes(path).map(|b| b.to_vec()).unwrap_or_default();
+            match tandem::save::write(&flash_name(path), &bytes) {
+                Ok(()) => self.flash |= bit,
+                Err(tandem::save::Error::Full) => {
+                    full = true;
+                    break;
+                }
+                Err(_) => missing += 1,
+            }
+        }
+        let msg = if full {
+            "THE CONSOLE'S FLASH IS FULL".to_string()
+        } else if missing > 0 {
+            format!("{} SONGS NEED THE PIP DISC IN BAY A", missing)
+        } else {
+            "ALL MUSIC IN FLASH: THE DISC CAN COME OUT".to_string()
+        };
+        self.audio.play(if missing == 0 && !full { Fx::Chime } else { Fx::Thunk });
+        self.area.banner = Some((msg, 3.5));
     }
 
     /// Moves everything but Pip's controls (title, cutscenes).
@@ -586,6 +858,7 @@ impl Game {
     fn play(&mut self, pad: &Pad, dt: f32) {
         let prev = self.prev.clone();
         let pressed = |b| pad.pressed(&prev, b);
+        self.eggs(pad, &prev, dt);
         let a = &mut self.area;
         a.time += dt;
         let beat = self.audio.beats(a.level.zone.bars());
@@ -620,7 +893,7 @@ impl Game {
         let mut gate = None;
         for g in &a.level.gates {
             let d = a.pip.pos - g.pos;
-            if d.x * d.x + d.z * d.z < 2.2 * 2.2 {
+            if d.x * d.x + d.z * d.z < 3.0 * 3.0 {
                 gate = Some(g.zone);
             }
         }
@@ -636,7 +909,7 @@ impl Game {
             let d = p - c;
             d.x * d.x + d.z * d.z < r * r
         };
-        if a.level.hints.iter().any(|h| near(h.pos, h.radius)) || a.level.slow.iter().any(|s| near(s.0, s.1)) {
+        if a.level.hints.iter().any(|h| near(h.pos, h.radius)) || a.level.slow.iter().any(|s| near(s.0, s.1)) || a.level.gates.iter().any(|g| near(g.pos, 3.5)) {
             limit = player::SLOW_SPEED;
         }
         let inp = Input { mx, mz, jump: pressed(buttons::I), jump_held: pad.held(buttons::I), dash: pressed(buttons::II) || pressed(buttons::III) };
@@ -857,7 +1130,8 @@ impl Game {
             }
         }
         // falling off, or out of battery
-        if a.pip.pos.y < a.level.kill_y || a.pip.health == 0 {
+        let fell = a.pip.pos.y < a.level.kill_y;
+        if fell || a.pip.health == 0 {
             a.fall_fade = 1.0;
             a.pip.respawn(a.respawn, a.respawn_facing);
             a.cam_yaw = (-a.respawn_facing.sin()).atan2(-a.respawn_facing.cos());
@@ -872,6 +1146,9 @@ impl Game {
             }
         }
         self.follow_camera(dt);
+        if fell {
+            self.fell();
+        }
     }
 
     fn follow_camera(&mut self, dt: f32) {
@@ -973,7 +1250,7 @@ impl Game {
             }
         }
         // marbles
-        for b in &a.balls {
+        for b in a.balls.iter().filter(|b| !b.golden) {
             g.tex(0, &tex.mats[Mat::Panel.index()], false);
             g.model(&(Mat4::translate(b.pos) * Mat4::scale(vec3(b.r, b.r, b.r)) * b.roll));
             g.mesh(&props.balls[ball_mesh_index(b.color)]);
@@ -996,6 +1273,13 @@ impl Game {
         if let (Some(cp), false) = (a.level.core, a.level.core_taken) {
             g.model(&(Mat4::translate(cp + vec3(0.0, (a.time * 1.6).sin() * 0.15, 0.0)) * Mat4::rotate_y(a.time)));
             g.mesh(&props.core);
+        }
+        for b in a.balls.iter().filter(|b| b.golden) {
+            g.model(&(Mat4::translate(b.pos) * Mat4::scale(vec3(b.r, b.r, b.r)) * b.roll));
+            g.mesh(&props.gold_ball);
+        }
+        if a.level.zone == Zone::Hub {
+            eggs::draw_car(g, &props.car, a.time, self.eggs.car_gone);
         }
         // the hub's chrome orb sockets: cores brought home
         if a.level.zone == Zone::Hub {
@@ -1161,6 +1445,9 @@ impl Game {
         if a.pip.dash > 0.0 {
             sprite(&mut spr, pose.centre, 2.0, rgba(0.2, 0.6, 0.8, 1.0), right, up);
         }
+        if a.level.zone == Zone::Hub && eggs::snowing() {
+            eggs::snow(&mut spr, a.cam_pos, a.time, right, up);
+        }
         g.tris(&spr);
         // particles (stars)
         g.tex(0, &tex.star, true);
@@ -1255,7 +1542,7 @@ impl Game {
         }
         for gt in &a.level.gates {
             let d = a.pip.pos - gt.pos;
-            if d.x * d.x + d.z * d.z < 2.2 * 2.2 {
+            if d.x * d.x + d.z * d.z < 3.0 * 3.0 {
                 let done = self.save.cores & (1 << gt.zone.index()) != 0;
                 prompt = Some(format!("I  ENTER {}{}", gt.zone.name(), if done { "  (CORE FOUND)" } else { "" }));
             }
@@ -1309,16 +1596,43 @@ impl Game {
             if self.save.bowled > 0 {
                 lines.push(format!("STRIKES {}", self.save.bowled));
             }
+            g.text(&f.small, &format!("MUSIC IN FLASH {}/5   IN RAM {:.1} MB   SELECT: CD OR GAME MUSIC", self.flash.count_ones(), self.audio.song_ram() as f32 / 1048576.0), 320.0, 396.0, 0.9, rgba(1.0, 1.0, 1.0, 0.5), Align::Center);
             g.text(&f.small, &lines.join("    "), 320.0, 420.0, 1.0, rgba(1.0, 0.85, 0.5, 0.8), Align::Center);
         }
         // fades
         let fade = match self.phase {
             Phase::Leaving(t, _) => t / 0.6,
+            Phase::Loading(..) => 1.0,
             Phase::Arriving(t) => 1.0 - t / 0.6,
             _ => a.fall_fade,
         };
         if fade > 0.0 {
             g.rect(0.0, 0.0, 640.0, 480.0, rgba(0.0, 0.0, 0.0, fade.min(1.0)));
+        }
+        if let Phase::Loading(to, _) = self.phase {
+            match &self.load {
+                Load::Insert(t) => {
+                    let k = (t / 0.3).min(1.0);
+                    g.text_shadow(&f.hud, "PLEASE INSERT THE PIP DISC", 320.0, 200.0, 1.0, rgba(1.0, 1.0, 1.0, k), Align::Center);
+                    g.text(&f.small, &format!("{} IS NEEDED TO LOAD {}", "THE DISC", to.name()), 320.0, 236.0, 1.0, rgba(0.45, 0.95, 1.0, 0.8 * k), Align::Center);
+                    let blink = (t * 2.0) as i32 % 2 == 0;
+                    g.text(&f.small, bay_text(self.bay), 320.0, 276.0, 1.1, rgba(1.0, 0.85, 0.5, if blink { k } else { 0.6 * k }), Align::Center);
+                    g.text(&f.small, "TIP: PAUSE, COPY MUSIC TO FLASH: THEN PLAY DISC-FREE", 320.0, 320.0, 0.9, rgba(1.0, 1.0, 1.0, 0.45 * k), Align::Center);
+                    g.text(&f.small, "II  BACK", 600.0, 450.0, 1.0, rgba(1.0, 1.0, 1.0, 0.7 * k), Align::Right);
+                }
+                Load::Reading(_, t) if *t > 0.25 => {
+                    let dots = ".".repeat(1 + (*t * 3.0) as usize % 3);
+                    g.text(&f.small, &format!("LOADING {}{}", to.name(), dots), 600.0, 450.0, 1.0, rgba(1.0, 1.0, 1.0, 0.7), Align::Right);
+                }
+                _ => {}
+            }
+        }
+        // the music CD
+        if self.cd_on && self.phase != Phase::Title {
+            if let Some((t, secs)) = cd::position() {
+                let s = format!("CD  TRACK {:02}  {}:{:02}", t + 1, (secs / 60.0) as u32, secs as u32 % 60);
+                g.text_shadow(&f.small, &s, 618.0, 96.0, 1.0, rgba(0.75, 0.9, 1.0, 0.85), Align::Right);
+            }
         }
     }
 
@@ -1327,6 +1641,8 @@ impl Game {
         let view = match self.phase {
             Phase::Title => View::Title,
             Phase::Cheer(_) | Phase::Ending(_) => View::Cheer,
+            Phase::Loading(..) if matches!(self.load, Load::Insert(_)) => View::Message("INSERT DISC"),
+            Phase::Loading(..) => View::Message("LOADING"),
             _ if self.pause.is_some() => View::Paused,
             _ => View::Play {
                 face: a.pip.face,
@@ -1398,4 +1714,15 @@ fn column(out: &mut Vec<V>, base: Vec3, r: f32, h: f32, c: u32, cam: Vec3) {
 #[allow(dead_code)]
 fn unused(_: Motion, _: Shape, _: &[Option<Mesh>], _: usize) {
     let _ = PAINT_N;
+}
+
+/// A frame while songs are copied to flash.
+fn copy_frame(g: &mut Gfx, f: &Fonts, k: usize) {
+    g.begin();
+    g.b().clear_target(cmd::CLEAR_COLOR | cmd::CLEAR_DEPTH, tandem::gpu::rgb(3, 8, 10), 1.0);
+    g.text_shadow(&f.hud, "COPYING MUSIC TO FLASH", 320.0, 220.0, 0.9, rgba(1.0, 1.0, 1.0, 1.0), Align::Center);
+    g.rect(220.0, 250.0, 200.0, 4.0, rgba(1.0, 1.0, 1.0, 0.15));
+    g.rect(220.0, 250.0, 200.0 * (k as f32 + 1.0) / 5.0, 4.0, rgba(0.35, 0.95, 1.0, 1.0));
+    g.text(&f.small, "DO NOT SWITCH OFF THE CONSOLE", 320.0, 290.0, 1.0, rgba(1.0, 1.0, 1.0, 0.5), Align::Center);
+    g.end();
 }

@@ -100,6 +100,24 @@ pub mod source {
     pub const CACHE: i32 = 2;
 }
 
+/// What is in Bay A, as `bay_state` returns it. A game keeps running when
+/// its disc is taken out: reads fail until it comes back, so games that keep
+/// what they need in RAM (or in flash) can let the player swap in a music CD
+/// and play its tracks through the Chorus's CD input.
+pub mod bay {
+    /// No disc, tray closed.
+    pub const EMPTY: i32 = 0;
+    pub const OPEN: i32 = 1;
+    /// A disc is spinning up.
+    pub const READING: i32 = 2;
+    /// The disc the game was started from (or another copy of it).
+    pub const GAME: i32 = 3;
+    /// An audio CD: its tracks can be played with `cd_play`.
+    pub const AUDIO: i32 = 4;
+    /// Any other disc.
+    pub const OTHER: i32 = 5;
+}
+
 /// Chorus sample formats and flags.
 pub mod snd {
     /// Signed 16-bit little-endian, mono.

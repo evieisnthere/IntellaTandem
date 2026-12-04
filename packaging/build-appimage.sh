@@ -32,6 +32,16 @@ for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
     fi
 done
 
+# The shelf of discs for the virtual tray (quick menu, Bay A): the games'
+# ISOs and the sampler audio CD, built by games/build-*.sh and
+# `assets sampler` if they're there.
+SHELF="$APPDIR/usr/share/intella-tandem/shelf"
+mkdir -p "$SHELF"
+for iso in dist/pip/Pip.iso dist/lumenprix/LumenPrix.iso; do
+    if [ -f "$iso" ]; then cp "$iso" "$SHELF/"; else echo "warning: $iso not built; not on the shelf" >&2; fi
+done
+if [ -d dist/shelf ]; then cp -r dist/shelf/. "$SHELF/"; fi
+
 cp packaging/intella-tandem.png "$APPDIR/intella-tandem.png"
 cp packaging/intella-tandem.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/"
 cp packaging/intella-tandem.desktop "$APPDIR/"

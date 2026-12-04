@@ -304,7 +304,7 @@ impl Shell {
             q.tick(dt);
             let mut event = None;
             for &a in &actions {
-                if let Some(e) = q.handle(a, &self.audio, &self.notes.history) {
+                if let Some(e) = q.handle(a, &self.audio, &self.notes.history, &self.drive) {
                     event = Some(e);
                 }
             }
@@ -320,6 +320,7 @@ impl Shell {
                 }
                 Some(QuickEvent::Restart) => self.power_off(AfterPower::Reboot),
                 Some(QuickEvent::PowerOff) => self.power_off(AfterPower::Quit),
+                Some(QuickEvent::Tray(t)) => self.drive.set_tray(t),
                 Some(QuickEvent::QuitGame) => {
                     if let Scene::Home(h) = &mut self.scene {
                         h.quit_game(&self.audio);
