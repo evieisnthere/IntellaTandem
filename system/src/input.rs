@@ -223,8 +223,13 @@ impl Input {
     /// The controller as a game sees it: keyboard and every gamepad combined.
     pub fn pad_state(&self) -> crate::runtime::PadState {
         use lumen::pad as b;
-        let mut st = crate::runtime::PadState { buttons: self.keys, axes: [0; 6] };
+        let mut st = crate::runtime::PadState { buttons: self.keys & !RS_ALL, axes: [0; 6] };
         let k = self.keys;
+        for (bit, axis, v) in [(RS_LEFT, 2, -127), (RS_RIGHT, 2, 127), (RS_UP, 3, -127), (RS_DOWN, 3, 127)] {
+            if k & bit != 0 {
+                st.axes[axis] += v;
+            }
+        }
         if k & b::LEFT != 0 {
             st.axes[0] -= 127;
         }
@@ -293,9 +298,17 @@ impl Input {
     }
 }
 
+/// Keys standing in for the right stick (not real buttons: turned into
+/// axes 2 and 3 by `pad_state`).
+const RS_LEFT: u32 = 1 << 24;
+const RS_RIGHT: u32 = 1 << 25;
+const RS_UP: u32 = 1 << 26;
+const RS_DOWN: u32 = 1 << 27;
+const RS_ALL: u32 = RS_LEFT | RS_RIGHT | RS_UP | RS_DOWN;
+
 /// Keyboard layout for games: arrows/WASD are the d-pad and left stick,
 /// Space/Z = I, X = II, C = III, V = IV, Q/E = L1/R1, 1/3 = L2/R2,
-/// Enter = Start, Tab = Select.
+/// Enter = Start, Tab = Select, IJKL = right stick, R/F = L3/R3.
 fn key_button(code: KeyCode) -> Option<u32> {
     use lumen::pad as b;
     Some(match code {
@@ -313,6 +326,12 @@ fn key_button(code: KeyCode) -> Option<u32> {
         KeyCode::Digit3 => b::R2,
         KeyCode::Enter | KeyCode::NumpadEnter => b::START,
         KeyCode::Tab => b::SELECT,
+        KeyCode::KeyR => b::L3,
+        KeyCode::KeyF => b::R3,
+        KeyCode::KeyJ => RS_LEFT,
+        KeyCode::KeyL => RS_RIGHT,
+        KeyCode::KeyI => RS_UP,
+        KeyCode::KeyK => RS_DOWN,
         _ => return None,
     })
 }

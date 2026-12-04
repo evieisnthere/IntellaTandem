@@ -458,6 +458,10 @@ pub struct Eggs {
     pub golden_home: bool,
     pub gold: bool,
     pub season_shown: bool,
+    /// The developers' warp, left in: hold SELECT on the title, L1/R1.
+    pub warp: Option<Zone>,
+    /// R3: the camera goes up high to show the way.
+    pub birdseye: bool,
 }
 
 /// Whether the game's files can be read right now: always when installed,
@@ -553,8 +557,13 @@ impl Game {
                 self.title_code(pad, &prev);
                 if pressed(buttons::START) || pressed(buttons::I) {
                     self.audio.play(Fx::Select);
-                    self.phase = Phase::Play;
-                    self.area.banner = Some((Zone::Hub.name().into(), 2.5));
+                    match self.eggs.warp {
+                        Some(z) if z != Zone::Hub => self.phase = Phase::Leaving(0.0, z),
+                        _ => {
+                            self.phase = Phase::Play;
+                            self.area.banner = Some((Zone::Hub.name().into(), 2.5));
+                        }
+                    }
                 }
                 return;
             }
@@ -1154,6 +1163,17 @@ impl Game {
     fn follow_camera(&mut self, dt: f32) {
         let a = &mut self.area;
         let sp = a.pip.speed();
+        if self.eggs.birdseye {
+            let (s, c) = a.cam_yaw.sin_cos();
+            // the right stick's pitch zooms out
+            let h = 18.0 + 70.0 * (a.cam_pitch - 0.12);
+            let look = a.pip.pos - vec3(s, 0.0, c) * (h * 0.6);
+            let target = a.pip.pos + vec3(s * h * 0.25, h, c * h * 0.25);
+            let k = (dt * 3.0).min(1.0);
+            a.cam_pos = a.cam_pos.lerp(target, k);
+            a.cam_look = a.cam_look.lerp(look, k);
+            return;
+        }
         // swing in behind the marble when it's going somewhere
         if a.cam_manual <= 0.0 && sp > 2.5 {
             let behind = (-a.pip.vel.x).atan2(-a.pip.vel.z);
@@ -1181,7 +1201,12 @@ impl Game {
         g.begin();
         let fog = a.level.light.fog;
         g.b().clear_target(cmd::CLEAR_COLOR | cmd::CLEAR_DEPTH, tandem::gpu::rgb((fog[0] * 255.0) as u8, (fog[1] * 255.0) as u8, (fog[2] * 255.0) as u8), 1.0);
-        g.set_camera(view, proj, a.level.light);
+        let mut light = a.level.light;
+        if self.eggs.birdseye {
+            light.fog_start += 60.0;
+            light.fog_end += 90.0;
+        }
+        g.set_camera(view, proj, light);
         // sky
         g.pass(Pass::Sky);
         g.model(&Mat4::translate(a.cam_pos));
@@ -1499,6 +1524,12 @@ impl Game {
                 g.text_shadow(&f.hud, "PRESS START", 320.0, 380.0, 0.9, white, Align::Center);
             }
             g.text(&f.small, "INTELLA STUDIOS 2003", 320.0, 456.0, 1.0, rgba(1.0, 1.0, 1.0, 0.5), Align::Center);
+            if let Some(z) = self.eggs.warp {
+                g.text_shadow(&f.small, &format!("DEV WARP: {}", z.name()), 320.0, 330.0, 1.1, rgba(1.0, 0.6, 0.3, 1.0), Align::Center);
+            }
+            if self.eggs.gold {
+                g.text_shadow(&f.small, "GOLDEN PIP", 320.0, 240.0, 1.0, rgba(1.0, 0.8, 0.3, 1.0), Align::Center);
+            }
             return;
         }
         // bits

@@ -15,6 +15,9 @@ const ACCEL: f32 = 20.0;
 const AIR_ACCEL: f32 = 9.0;
 /// Rolling resistance with no input, and braking against the motion.
 const ROLL_DRAG: f32 = 2.2;
+/// Extra grip on the flat with the stick let go, so the marble can stop on
+/// a small platform (slopes keep their pull).
+const GRIP: f32 = 7.0;
 const BRAKE: f32 = 26.0;
 /// Gravity along slopes is a bit stronger than real: it's a marble run.
 const GRAVITY: f32 = 30.0;
@@ -177,7 +180,8 @@ impl Pip {
                 hv = hv + (target - hv) * (dt * 2.5 * wl).min(1.0);
             }
         } else if grounded && sp > 0.0 {
-            let k = (ROLL_DRAG * dt / sp.max(0.5)).min(1.0);
+            let drag = if normal.y > 0.995 && self.dash <= 0.0 { ROLL_DRAG + GRIP } else { ROLL_DRAG };
+            let k = (drag * dt / sp.max(0.5)).min(1.0);
             hv = hv * (1.0 - k);
         }
         // over the area's limit on the flat (reading areas, mostly): ease down
@@ -313,6 +317,11 @@ impl Pip {
             }
             if !was_grounded && self.air > 0.15 && self.ground.is_some() {
                 ev.landed = true;
+                // landing with the stick let go sticks the landing a bit
+                if wl < 0.05 && self.dash <= 0.0 {
+                    self.vel.x *= 0.6;
+                    self.vel.z *= 0.6;
+                }
                 self.land_squash = (-prev_y + self.pos.y).abs().min(1.0).max(0.6);
             }
         }

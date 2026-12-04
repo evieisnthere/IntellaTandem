@@ -419,7 +419,7 @@ impl Gfx {
                     _ => (cmd::DEPTH_LEQUAL, 1, cmd::BLEND_OPAQUE),
                 };
                 b.state(cmd::STATE_DEPTH_TEST, test).state(cmd::STATE_DEPTH_WRITE, write).state(cmd::STATE_BLEND, blend);
-                b.state(cmd::STATE_CULL, if CULL && matches!(p, Pass::Lit | Pass::Chrome) { cmd::CULL_CCW } else { cmd::CULL_NONE });
+                b.state(cmd::STATE_CULL, if CULL && matches!(p, Pass::Lit | Pass::Chrome) { cmd::CULL_CW } else { cmd::CULL_NONE });
             }
         }
         self.pass = Some(p);

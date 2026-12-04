@@ -12,6 +12,8 @@
 //! - Put a music CD in during the Disc Drive and Pip notices.
 //! - December snows on the Mainboard; 14 November is the Tandem's birthday.
 //! - Falling off a lot gets remarked upon.
+//! - The developers' warp: hold SELECT on the title and press L1/R1.
+//! - R3 (F on a keyboard) flips to a bird's-eye camera.
 
 use tandem::math::{vec3, Mat4, Vec3};
 use tandem::{buttons, Pad};
@@ -85,8 +87,18 @@ impl Game {
         }
     }
 
-    /// The title screen's secret.
+    /// The title screen's secrets.
     pub(super) fn title_code(&mut self, pad: &Pad, prev: &Pad) {
+        if pad.held(buttons::SELECT) && (pad.pressed(prev, buttons::R1) || pad.pressed(prev, buttons::L1)) {
+            const ORDER: [Zone; 5] = [Zone::Hub, Zone::Clock, Zone::Disc, Zone::Forge, Zone::Pad];
+            let i = ORDER.iter().position(|z| Some(*z) == self.eggs.warp).unwrap_or(0);
+            let n = if pad.pressed(prev, buttons::R1) { (i + 1) % 5 } else { (i + 4) % 5 };
+            self.eggs.warp = Some(ORDER[n]);
+            self.audio.play(Fx::Beep);
+            self.area.banner = Some((format!("DEV WARP: {}", ORDER[n].name()), 30.0));
+            self.eggs.code.clear();
+            return;
+        }
         for b in [buttons::L1, buttons::R1, buttons::UP, buttons::DOWN, buttons::LEFT, buttons::RIGHT, buttons::II, buttons::III, buttons::IV] {
             if pad.pressed(prev, b) {
                 self.eggs.code.push(b);
@@ -108,6 +120,10 @@ impl Game {
     pub(super) fn eggs(&mut self, pad: &Pad, prev: &Pad, dt: f32) {
         let a = &mut self.area;
         let e = &mut self.eggs;
+        if pad.pressed(prev, buttons::R3) {
+            e.birdseye = !e.birdseye;
+            self.audio.play_pitched(Fx::Beep, if e.birdseye { 1.3 } else { 0.9 });
+        }
         // IV: pull a face
         if pad.pressed(prev, buttons::IV) && a.level.zone != Zone::Pad {
             let f = match a.pip.face {

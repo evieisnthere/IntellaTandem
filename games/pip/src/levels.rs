@@ -169,6 +169,67 @@ fn bowling(l: &mut Level, start: Vec3) {
     }
 }
 
+/// The world around a zone: the console's own board far below (falling
+/// shows it rushing up), glowing traces across it, and huge components
+/// standing round the course, fading into the fog.
+fn backdrop(l: &mut Level, color: [f32; 3], len: f32) {
+    let floor = l.kill_y - 10.0;
+    let dark = [0.32, 0.4, 0.36];
+    l.deco.push(Deco::Prop { top: vec3(0.0, floor, -len * 0.5), shape: Shape::Box { hx: 200.0, hz: 200.0, h: 1.0 }, mat: Mat::Pcb, color: crate::gfx::rgb3(dark), yaw: 0.0 });
+    let mut rng = 0x9E37_79B9u32 ^ (len as u32).wrapping_mul(2654435761) ^ ((color[0] * 255.0) as u32) << 8;
+    let mut rand = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng % 10_000) as f32 / 10_000.0
+    };
+    // traces: long runs with a right-angle jog
+    for k in 0..14 {
+        let x = -70.0 + k as f32 * 11.0 + rand() * 4.0;
+        let z0 = 40.0 - rand() * 20.0;
+        let z1 = -len - 20.0 - rand() * 30.0;
+        let jog = z0 + (z1 - z0) * (0.3 + rand() * 0.4);
+        let x2 = x + (rand() - 0.5) * 16.0;
+        let w = 0.4 + rand() * 0.8;
+        let c = [color[0] * 0.55, color[1] * 0.55, color[2] * 0.55];
+        let y = floor + 0.05;
+        l.trace(vec3(x, y, z0), vec3(x, y, jog), w, c);
+        l.trace(vec3(x, y, jog), vec3(x2, y, jog), w, c);
+        l.trace(vec3(x2, y, jog), vec3(x2, y, z1), w, c);
+    }
+    // giant parts either side of the course (well clear of it)
+    let mut z = 30.0;
+    while z > -len - 40.0 {
+        for side in [-1.0f32, 1.0] {
+            let x = side * (48.0 + rand() * 40.0);
+            let kind = rand();
+            if kind < 0.45 {
+                // an electrolytic capacitor: a tall can with a stripe
+                let r = 4.0 + rand() * 5.0;
+                let h = 25.0 + rand() * 35.0;
+                let can = if rand() < 0.5 { [0.2, 0.28, 0.6] } else { [0.14, 0.14, 0.18] };
+                l.deco.push(Deco::Prop { top: vec3(x, floor + h, z), shape: Shape::Cyl { r, h, segs: 20 }, mat: Mat::Metal, color: crate::gfx::rgb3(can), yaw: 0.0 });
+                l.deco.push(Deco::Prop { top: vec3(x, floor + h + 0.3, z), shape: Shape::Cyl { r: r * 0.92, h: 0.3, segs: 20 }, mat: Mat::Metal, color: crate::gfx::rgb3([0.75, 0.78, 0.82]), yaw: 0.0 });
+            } else if kind < 0.75 {
+                // a chip on the board, pins and all
+                let hw = 8.0 + rand() * 8.0;
+                let top = floor + 2.0 + rand() * 2.0;
+                l.deco.push(Deco::Prop { top: vec3(x, top, z), shape: Shape::Box { hx: hw, hz: hw, h: top - floor }, mat: Mat::Chip((rand() * 4.0) as u8 % 4), color: crate::gfx::rgb3([0.9, 0.9, 0.9]), yaw: 0.0 });
+                l.lamp(vec3(x, top + 1.0, z), 6.0, color);
+            } else {
+                // a heatsink: a block of tall fins
+                let fins = 5 + (rand() * 5.0) as usize;
+                let h = 12.0 + rand() * 18.0;
+                for f in 0..fins {
+                    let fx = x + (f as f32 - fins as f32 * 0.5) * 2.2;
+                    l.deco.push(Deco::Prop { top: vec3(fx, floor + h, z), shape: Shape::Box { hx: 0.35, hz: 7.0, h }, mat: Mat::Metal, color: crate::gfx::rgb3([0.6, 0.63, 0.68]), yaw: 0.0 });
+                }
+            }
+        }
+        z -= 28.0 + rand() * 18.0;
+    }
+}
+
 fn hub() -> Level {
     let mut l = Level::new(Zone::Hub, Light { fog_start: 45.0, fog_end: 120.0, ..light_default() });
     l.sky = ([0.01, 0.03, 0.05], [0.05, 0.16, 0.16]);
@@ -387,6 +448,7 @@ fn clock() -> Level {
     // the top
     l.cyl(vec3(c.x, y + 1.8, c.z), 3.4, 0.3, Mat::Metal, STEEL);
     l.core = Some(vec3(c.x, y + 3.0, c.z));
+    backdrop(&mut l, amber, 110.0);
     l
 }
 
@@ -447,6 +509,7 @@ fn disc() -> Level {
     // bugs guard the tray
     l.bug(vec3(-3.0, 0.0, -3.0), vec3(3.0, 0.0, -3.0), 1.8);
     l.lamp(vec3(0.0, 8.0, c.z), 5.0, violet);
+    backdrop(&mut l, violet, 70.0);
     l
 }
 
@@ -508,6 +571,7 @@ fn forge() -> Level {
     l.lamp(vec3(0.0, 6.0, core_z), 5.0, pink);
     // the chrome orb over the forge, catching the light
     l.deco.push(Deco::Beam { pos: vec3(0.0, 9.0, -42.0), h: 0.0, color: pink });
+    backdrop(&mut l, pink, 70.0);
     l
 }
 
@@ -574,5 +638,6 @@ fn pad() -> Level {
     l.cyl(vec3(0.0, 5.6, -68.5), 2.6, 0.6, Mat::Panel, [0.2, 0.2, 0.24]);
     l.core = Some(vec3(0.0, 6.8, -68.5));
     l.lamp(vec3(0.0, 10.0, -68.5), 5.0, cyan);
+    backdrop(&mut l, cyan, 80.0);
     l
 }

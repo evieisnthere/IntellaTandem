@@ -485,7 +485,8 @@ fn run_game(args: &[String]) {
                 use lumen::pad::*;
                 bits |= match n.trim() {
                     "UP" => UP, "DOWN" => DOWN, "LEFT" => LEFT, "RIGHT" => RIGHT, "I" => I, "II" => II, "III" => III, "IV" => IV,
-                    "L1" => L1, "R1" => R1, "L2" => L2, "R2" => R2, "START" => START, "SELECT" => SELECT, _ => 0,
+                    "L1" => L1, "R1" => R1, "L2" => L2, "R2" => R2, "START" => START, "SELECT" => SELECT,
+                    "L3" => L3, "R3" => R3, "RLEFT" => 1 << 24, "RRIGHT" => 1 << 25, "RUP" => 1 << 26, "RDOWN" => 1 << 27, _ => 0,
                 };
             }
             Some((a.parse().ok()?, b.parse().ok()?, bits))
@@ -520,6 +521,11 @@ fn run_game(args: &[String]) {
         let mut pad = PadState { buttons: bits, axes: [0; 6] };
         if bits & lumen::pad::LEFT != 0 { pad.axes[0] = -127; }
         if bits & lumen::pad::RIGHT != 0 { pad.axes[0] = 127; }
+        if bits & (1 << 24) != 0 { pad.axes[2] = -127; }
+        if bits & (1 << 25) != 0 { pad.axes[2] = 127; }
+        if bits & (1 << 26) != 0 { pad.axes[3] = -127; }
+        if bits & (1 << 27) != 0 { pad.axes[3] = 127; }
+        pad.buttons &= 0xFF_FFFF;
         if bits & lumen::pad::UP != 0 { pad.axes[1] = -127; }
         if bits & lumen::pad::DOWN != 0 { pad.axes[1] = 127; }
         for (_, what) in swaps.iter().filter(|s| s.0 == f) {
