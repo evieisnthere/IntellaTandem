@@ -244,6 +244,10 @@ pub fn build(out: &Path) {
     }
 }
 
+pub fn write_wav_pub(path: &Path, s: &[i16]) {
+    write_wav(path, s)
+}
+
 fn write_wav(path: &Path, s: &[i16]) {
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let mut w = Vec::new();

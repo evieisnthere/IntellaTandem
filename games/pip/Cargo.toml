@@ -1,0 +1,13 @@
+[package]
+name = "pip"
+version = "0.1.0"
+edition = "2021"
+description = "PIP: Inside the Tandem, a marble platformer tech demo for the Intella Tandem"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tandem = { path = "../../sdk/tandem" }
+common = { path = "../common" }

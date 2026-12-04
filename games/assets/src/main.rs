@@ -1,6 +1,7 @@
-//! Builds Lumen Prix's disc folder.
+//! Builds Lumen Prix's disc folder (or PIP's, with `pip OUT_DIR`).
 //!
 //!     cargo run -p assets --target x86_64-unknown-linux-gnu -- OUT_DIR
+//!     cargo run -p assets --target x86_64-unknown-linux-gnu -- pip OUT_DIR
 //!
 //! Writes the track path, streamed track sections, textures and fonts
 //! (everything LZ-compressed for the Conduit), plus `map.png` for checking
@@ -10,6 +11,7 @@ mod cover;
 mod geo;
 mod img;
 mod music;
+mod pip;
 mod textures;
 
 use std::path::{Path, PathBuf};
@@ -23,8 +25,15 @@ pub fn write_lz(dir: &Path, name: &str, data: &[u8]) {
 }
 
 fn main() {
-    let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "disc".into()));
     let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    if std::env::args().nth(1).as_deref() == Some("pip") {
+        let out = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| "disc".into()));
+        std::fs::create_dir_all(&out).unwrap();
+        pip::build(&out, &sdk);
+        println!("disc written to {}", out.display());
+        return;
+    }
+    let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "disc".into()));
     std::fs::create_dir_all(&out).unwrap();
 
     let path = build_path(HARBOUR_LOOP);
