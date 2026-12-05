@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::img::{argb4444_file, fbm, pal8_file, Img};
 use crate::write_lz;
 
-fn font(sdk: &Path, name: &str) -> fontdue::Font {
+pub(crate) fn font(sdk: &Path, name: &str) -> fontdue::Font {
     let bytes = std::fs::read(sdk.join("fonts").join(name)).expect("font");
     fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).expect("font")
 }
@@ -323,9 +323,9 @@ const CHUNK_SAMPLES: usize = 1024 * 64;
 const CHUNKS: usize = 16;
 const SAMPLES: usize = CHUNKS * CHUNK_SAMPLES;
 
-struct Rng(u32);
+pub(crate) struct Rng(pub u32);
 impl Rng {
-    fn next(&mut self) -> f32 {
+    pub fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
@@ -333,7 +333,7 @@ impl Rng {
     }
 }
 
-fn hz(midi: f32) -> f32 {
+pub(crate) fn hz(midi: f32) -> f32 {
     440.0 * 2f32.powf((midi - 69.0) / 12.0)
 }
 
@@ -341,7 +341,7 @@ fn saw(ph: f32) -> f32 {
     2.0 * ph.fract() - 1.0
 }
 
-fn square(ph: f32, pw: f32) -> f32 {
+pub(crate) fn square(ph: f32, pw: f32) -> f32 {
     if ph.fract() < pw {
         1.0
     } else {
@@ -354,9 +354,9 @@ fn tri(ph: f32) -> f32 {
     4.0 * (x - 0.5).abs() - 1.0
 }
 
-struct Lp(f32);
+pub(crate) struct Lp(pub f32);
 impl Lp {
-    fn run(&mut self, x: f32, cut: f32) -> f32 {
+    pub fn run(&mut self, x: f32, cut: f32) -> f32 {
         let a = 1.0 - (-TAU * cut / RATE as f32).exp();
         self.0 += (x - self.0) * a;
         self.0
@@ -364,7 +364,7 @@ impl Lp {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Lead {
+pub(crate) enum Lead {
     /// Soft square, chiptune.
     Chip,
     /// Bell-ish FM.
@@ -373,21 +373,21 @@ enum Lead {
     Saw,
 }
 
-struct Song {
-    name: &'static str,
-    bars: usize,
+pub(crate) struct Song {
+    pub name: &'static str,
+    pub bars: usize,
     /// Root (bass midi) and three chord tones per bar of the progression.
-    chords: &'static [(f32, [f32; 3])],
+    pub chords: &'static [(f32, [f32; 3])],
     /// Lead, one note per 8th (0 = rest), cycled.
-    lead: &'static [f32],
-    lead_kind: Lead,
+    pub lead: &'static [f32],
+    pub lead_kind: Lead,
     /// Swing amount for 16ths (0 = straight).
-    swing: f32,
+    pub swing: f32,
     /// Clock ticks on every 16th (the CPU zone).
-    ticks: bool,
+    pub ticks: bool,
     /// Four-on-the-floor kick, or a broken pattern.
-    four: bool,
-    arp: bool,
+    pub four: bool,
+    pub arp: bool,
 }
 
 const HUB: Song = Song {
@@ -452,7 +452,7 @@ const PAD: Song = Song {
 
 
 
-fn render(s: &Song) -> Vec<i16> {
+pub(crate) fn render(s: &Song) -> Vec<i16> {
     let sr = RATE as f32;
     let bar = SAMPLES as f32 / s.bars as f32 / sr;
     let beat = bar / 4.0;
@@ -602,14 +602,14 @@ fn music(out: &Path) {
 
 // ---------------------------------------------------------------- effects
 
-fn effect(len: f32, mut f: impl FnMut(f32, f32, &mut Rng) -> f32) -> Vec<i16> {
+pub(crate) fn effect(len: f32, mut f: impl FnMut(f32, f32, &mut Rng) -> f32) -> Vec<i16> {
     let n = (len * RATE as f32) as usize;
     let mut rng = Rng(11);
     let x: Vec<f32> = (0..n).map(|i| f(i as f32 / RATE as f32, len, &mut rng)).collect();
     normalize(&x, 0.8)
 }
 
-fn pcm(s: &[i16]) -> Vec<u8> {
+pub(crate) fn pcm(s: &[i16]) -> Vec<u8> {
     s.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 

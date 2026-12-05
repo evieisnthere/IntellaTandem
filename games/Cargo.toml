@@ -1,5 +1,5 @@
 [workspace]
-members = ["lumenprix", "common", "assets", "hello", "pip"]
+members = ["lumenprix", "common", "assets", "hello", "pip", "rollout"]
 resolver = "2"
 
 [profile.release]

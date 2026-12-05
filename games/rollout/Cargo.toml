@@ -1,0 +1,13 @@
+[package]
+name = "rollout"
+version = "0.1.0"
+edition = "2021"
+description = "ROLLOUT: an endless downhill marble arcade game for the Intella Tandem"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tandem = { path = "../../sdk/tandem" }
+common = { path = "../common" }

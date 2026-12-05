@@ -37,7 +37,7 @@ done
 # `assets sampler` if they're there.
 SHELF="$APPDIR/usr/share/intella-tandem/shelf"
 mkdir -p "$SHELF"
-for iso in dist/pip/Pip.iso dist/lumenprix/LumenPrix.iso; do
+for iso in dist/pip/Pip.iso dist/rollout/Rollout.iso dist/lumenprix/LumenPrix.iso; do
     if [ -f "$iso" ]; then cp "$iso" "$SHELF/"; else echo "warning: $iso not built; not on the shelf" >&2; fi
 done
 if [ -d dist/shelf ]; then cp -r dist/shelf/. "$SHELF/"; fi

@@ -1,0 +1,13 @@
+id = "rollout"
+title = "ROLLOUT"
+publisher = "Intella Studios"
+year = 2004
+version = "1.0"
+genre = "Arcade"
+blurb = "A chrome marble, a neon track that never ends, and one life. Steer through holes, blocks and gaps; every zone is faster. How far can you roll?"
+flag = "both"
+package = "rollout/rollout-1.0.tpkg"
+size = 1189694
+installed_size = 1189288
+checksum = "c1e527acaf5a015b"
+art = "rollout/icon.png"
