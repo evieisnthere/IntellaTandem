@@ -47,6 +47,8 @@ enum AppKind {
     Dvd,
     Game,
     Store,
+    /// The computer's own games (Steam, Minecraft...).
+    PcLibrary,
     /// Copy the game disc in Bay A to the HDD.
     InstallDisc,
     /// A game installed on the Bay B drive (index into Home::installed).
@@ -59,6 +61,7 @@ enum App {
     Dvd(Box<DvdScreen>),
     Game(Box<crate::gamescreen::GameScreen>),
     Store(Box<StoreScreen>),
+    Pc(Box<crate::pcscreen::PcScreen>),
 }
 
 #[derive(Clone)]
@@ -200,6 +203,8 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA, x: &Extra) ->
              ph(Placeholder::InstalledGames),
              Act::Unavailable(if storage.is_some() { "Download games from the Intella Store".into() } else { need_storage.clone() })));
     }
+    games.push(item("PC Library", "Steam, Minecraft and more on this computer".into(), ph(Placeholder::InstalledGames),
+                    Act::App(AppKind::PcLibrary)));
     games.extend([
         item("Saved Data",
              if console.bay_b == BayB::Hdd { "HDD module".into() } else { "Internal flash · 16 MB".into() },
@@ -546,6 +551,25 @@ impl Home {
                 }
                 return;
             }
+            Some(App::Pc(screen)) => {
+                screen.tick(dt);
+                for &a in actions {
+                    screen.handle(a, audio);
+                }
+                if let Some(p) = screen.playing_changed.take() {
+                    if p {
+                        // the console goes quiet: the CD stops, the game has the speakers
+                        if let Some(cd) = &mut self.cd {
+                            cd.stop();
+                        }
+                    }
+                    ctx.effects.push(crate::pages::Effect::PcPlaying(p));
+                }
+                if screen.closed {
+                    self.app = None;
+                }
+                return;
+            }
             Some(App::Store(screen)) => {
                 screen.tick(dt);
                 for &a in actions {
@@ -668,6 +692,9 @@ impl Home {
                             }
                             AppKind::Store => {
                                 self.app = Some(App::Store(Box::new(StoreScreen::new(ctx.console))));
+                            }
+                            AppKind::PcLibrary => {
+                                self.app = Some(App::Pc(Box::new(crate::pcscreen::PcScreen::new())));
                             }
                             AppKind::Installed(i) => {
                                 if let Some(g) = self.installed.get(i) {
@@ -825,6 +852,13 @@ impl Home {
         }
         let tint = self.tint.map(|v| v.round() as u8);
         background(pix, self.hour(console), self.time, Some((tint, self.tint_amount)));
+        if let Some(App::Pc(screen)) = &self.app {
+            screen.draw(pix, text);
+            if !screen.playing() {
+                self.draw_status(pix, text, console, profile);
+            }
+            return;
+        }
         if let Some(App::Store(screen)) = &self.app {
             screen.draw(pix, text, console, &self.installed, &self.downloads);
             self.draw_status(pix, text, console, profile);

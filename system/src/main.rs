@@ -31,6 +31,8 @@ mod input;
 mod lcd;
 mod music;
 mod pages;
+mod pcgames;
+mod pcscreen;
 mod profiles;
 mod quick;
 mod runtime;
@@ -128,6 +130,12 @@ impl App {
         if self.shell.quit {
             event_loop.exit();
             return;
+        }
+        if std::mem::take(&mut self.shell.focus_request) {
+            if let Some(v) = &self.video {
+                v.window.focus_window();
+                v.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            }
         }
         if std::mem::take(&mut self.shell.toggle_fullscreen) {
             if let Some(v) = &self.video {
@@ -354,6 +362,12 @@ fn capture(dir: &str) {
         Do(Home), Wait(0.4), Do(Confirm), Real(0.5), Wait(0.6), Shot("t10_in_bay"), Do(Alt), Wait(0.45),
         Shot("t11_eject"), Wait(1.0), Do(Down), Wait(0.5), Shot("t12_video"),
     ];
+    // the PC library: browse it, start a game, come back when it closes
+    let pc = [
+        Real(0.5), Wait(1.0), Do(Down), Do(Down), Wait(0.6), Shot("p01_home_item"), Do(Confirm), Real(1.0), Wait(0.6),
+        Shot("p02_library"), Do(Down), Wait(0.5), Shot("p03_minecraft"), Do(Right), Wait(0.4), Do(Confirm), Real(1.5),
+        Wait(0.3), Shot("p04_playing"), Real(5.0), Wait(0.6), Shot("p05_back"),
+    ];
     let main_script = [
         Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),
         Wait(4.6), Shot("03_setup_hardware"), Wait(2.0), Do(Confirm), Wait(0.5), Shot("04_setup_language"),
@@ -384,6 +398,7 @@ fn capture(dir: &str) {
         "store" => setup.into_iter().chain(store).collect(),
         "install" => setup.into_iter().chain(install).collect(),
         "tray" => setup.into_iter().chain(tray).collect(),
+        "pc" => setup.into_iter().chain(pc).collect(),
         _ => main_script.into_iter().collect(),
     };
     let dt = 1.0 / 60.0;

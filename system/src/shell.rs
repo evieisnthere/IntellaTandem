@@ -45,6 +45,10 @@ pub struct Shell {
     pub console: Console,
     pub quit: bool,
     pub toggle_fullscreen: bool,
+    /// Ask for the window back (a PC game just closed).
+    pub focus_request: bool,
+    /// A PC game is running: input and sound are its.
+    pc_playing: bool,
     /// Names of connected gamepads (kept up to date by the host).
     pub pads: Vec<String>,
     pub pad: crate::runtime::PadState,
@@ -85,6 +89,8 @@ impl Shell {
             console,
             quit: false,
             toggle_fullscreen: false,
+            focus_request: false,
+            pc_playing: false,
             pads: Vec::new(),
             pad: Default::default(),
             profile: None,
@@ -273,11 +279,19 @@ impl Shell {
     pub fn update(&mut self, dt: f32, actions: &[Action]) {
         self.time += dt;
         let actions = self.host_update(actions);
+        // A PC game has the controller: only Back (to stop waiting for one
+        // that hasn't started) reaches the console.
+        let actions: Vec<Action> = if self.pc_playing {
+            self.idle = 0.0;
+            actions.into_iter().filter(|a| *a == Action::Back).collect()
+        } else {
+            actions
+        };
         let paused = self.host_menu.is_some();
         if !paused {
             self.notes.tick(dt);
         }
-        let volume = (self.console.volume, self.console.ui_sounds);
+        let volume = if self.pc_playing { (0, 0) } else { (self.console.volume, self.console.ui_sounds) };
         if self.applied_volume != Some(volume) {
             self.audio.set_volume(volume.0, volume.1);
             self.applied_volume = Some(volume);
@@ -410,6 +424,12 @@ impl Shell {
                         Effect::Notify(t, icon) => self.notes.push(&t, icon, &self.audio),
                         Effect::Refresh => refresh = true,
                         Effect::OpenShelf => self.shelf = Some(ShelfView::new(&self.drive)),
+                        Effect::PcPlaying(p) => {
+                            self.pc_playing = p;
+                            if !p {
+                                self.focus_request = true;
+                            }
+                        }
                         Effect::SignIn(p) => self.sign_in(p),
                         Effect::RunSetup => {
                             let make = self.profile.is_none();

@@ -181,6 +181,11 @@ pub fn home_override() -> Option<PathBuf> {
     std::env::var_os("TANDEM_HOME").map(PathBuf::from)
 }
 
+/// Where the console's settings live (console.toml, pcgames.toml).
+pub fn config_dir() -> Option<PathBuf> {
+    Console::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
 pub fn data_dir() -> Option<PathBuf> {
     home_override()
         .map(|h| h.join("data"))

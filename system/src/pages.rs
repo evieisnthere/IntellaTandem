@@ -25,6 +25,8 @@ pub enum Effect {
     Refresh,
     /// Open the disc shelf over the home screen.
     OpenShelf,
+    /// A game on the PC started (true) or ended: the console steps aside.
+    PcPlaying(bool),
 }
 
 pub struct Ctx<'a> {
