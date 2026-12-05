@@ -29,3 +29,5 @@ ureq = { version = "3", features = ["platform-verifier"] }
 lumen = { path = "../sdk/lumen" }
 tandem-sdk = { path = "../sdk/tools" }
 wasmtime = { version = "51", default-features = false, features = ["async", "cranelift", "runtime", "std", "parallel-compilation", "pooling-allocator"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "pcm", "wav", "isomp4", "aac"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

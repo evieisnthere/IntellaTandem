@@ -14,10 +14,14 @@
 //!
 //! The virtual tray: without a drive to swap discs in by hand (or to use
 //! discs you only have as images), the quick menu's Bay A page opens the
-//! tray and inserts any disc from the shelf: the folders and .iso images in
-//! `TANDEM_SHELF` (or `<data dir>/discs`), then the discs bundled with the
-//! app (`TANDEM_SHELF_BUILTIN`, set by the AppImage). It spins up like a real drive. Its
-//! "Use the disc drive" item hands Bay A back to the real drive.
+//! tray and inserts any disc from the shelf. The shelf is every disc found
+//! (searching subfolders) in `TANDEM_SHELF` (or `<data dir>/discs`), in
+//! `~/Documents/Discs` (`TANDEM_LIBRARY` overrides), then the discs bundled
+//! with the app (`TANDEM_SHELF_BUILTIN`, set by the AppImage). A disc is an
+//! .iso image, a .cue sheet (with its .bin, or a single FLAC/WAV), or a
+//! folder: a game (TANDEM.TOML), a DVD (VIDEO_TS) or an album of music files.
+//! It spins up like a real drive. Its "Use the disc drive" item hands Bay A
+//! back to the real drive.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -110,8 +114,53 @@ pub enum Tray {
 #[derive(Clone, Debug)]
 pub struct ShelfDisc {
     pub label: String,
+    /// What it is, for people: "Audio CD · 12 tracks".
     pub kind: String,
+    pub class: DiscClass,
     pub path: PathBuf,
+    /// The album artist, or a game's publisher.
+    pub artist: Option<String>,
+    /// Where its cover art can be found.
+    pub cover: Option<Cover>,
+    /// Which shelf folder it came from ("Library", "Discs", "Built in").
+    pub shelf: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscClass {
+    Game,
+    Audio,
+    Video,
+    Data,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cover {
+    /// An image file.
+    File(PathBuf),
+    /// Embedded in a music file's tags.
+    Embedded(PathBuf),
+    /// Already in memory (fetched from the Cover Art Archive).
+    Bytes(std::sync::Arc<[u8]>),
+}
+
+/// An audio disc's cover: an image beside its files, else art embedded in
+/// the first track.
+pub fn audio_cover(src: &Source) -> Option<Cover> {
+    let dir = match src {
+        Source::Folder(p) => p.clone(),
+        Source::Image(p) => p.parent()?.to_path_buf(),
+        Source::Device(_) => return None,
+    };
+    if let Some(c) = crate::music::folder_cover(&dir) {
+        return Some(Cover::File(c));
+    }
+    let first = match src {
+        Source::Folder(p) => crate::music::folder_tracks(p).into_iter().next(),
+        Source::Image(p) => crate::cue::parse(p).and_then(|c| c.tracks.first().map(|t| t.file.clone())).filter(|f| crate::music::is_music(f)),
+        _ => None,
+    }?;
+    crate::music::embedded_cover(&first).is_some().then_some(Cover::Embedded(first))
 }
 
 impl Drive {
@@ -157,40 +206,13 @@ impl Drive {
 
     /// The discs on the shelf.
     pub fn shelf(&self) -> Vec<ShelfDisc> {
-        // the user's shelf, then the discs that come with the app
-        let user = std::env::var_os("TANDEM_SHELF").map(PathBuf::from).or_else(|| crate::config::data_dir().map(|d| d.join("discs")));
-        let builtin = std::env::var_os("TANDEM_SHELF_BUILTIN").map(PathBuf::from);
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for (k, d) in [user, builtin].iter().enumerate() {
-            let Some(d) = d else { continue };
-            if k == 0 {
-                let _ = std::fs::create_dir_all(d);
-            }
-            if let Ok(rd) = std::fs::read_dir(d) {
-                let mut found: Vec<PathBuf> =
-                    rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("iso"))).collect();
-                found.sort();
-                paths.extend(found);
-            }
-        }
+        let mut out = shelf_scan();
         if let Some(f) = &self.fixed {
-            if !f.starts_with("/dev") && !paths.contains(f) {
-                paths.push(f.clone());
+            if !f.starts_with("/dev") && !out.iter().any(|d| &d.path == f) {
+                out.extend(shelf_entry(f, "Bay A"));
             }
         }
-        paths
-            .into_iter()
-            .filter_map(|p| {
-                let (label, kind) = match probe(&source_for(&p), None) {
-                    BayA::Loaded(Disc::Game { manifest, .. }) => (manifest.title, "Game disc".to_string()),
-                    BayA::Loaded(Disc::Audio { tracks }) => (shelf_name(&p), format!("Audio CD · {} tracks", tracks.len())),
-                    BayA::Loaded(Disc::DvdVideo { label }) => (label, "DVD Video".to_string()),
-                    BayA::Loaded(Disc::Data { label }) if p.is_file() => (label, "Data disc".to_string()),
-                    _ => return None,
-                };
-                Some(ShelfDisc { label, kind, path: p })
-            })
-            .collect()
+        out
     }
 
     /// Current state with a counter that changes whenever it does.
@@ -224,6 +246,190 @@ pub fn probe_path(p: &Path) -> (BayA, Source) {
 
 fn shelf_name(p: &Path) -> String {
     p.file_stem().map(|n| n.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default()
+}
+
+/// The folders the shelf is filled from, with the name each goes by.
+pub fn shelf_dirs() -> Vec<(PathBuf, &'static str)> {
+    let mut v = Vec::new();
+    if let Some(d) = std::env::var_os("TANDEM_SHELF").map(PathBuf::from).or_else(|| crate::config::data_dir().map(|d| d.join("discs"))) {
+        let _ = std::fs::create_dir_all(&d);
+        v.push((d, "Discs"));
+    }
+    let library = match std::env::var_os("TANDEM_LIBRARY") {
+        Some(l) if l.is_empty() => None,
+        Some(l) => Some(PathBuf::from(l)),
+        None => dirs::document_dir().or_else(|| dirs::home_dir().map(|h| h.join("Documents"))).map(|d| d.join("Discs")),
+    };
+    if let Some(l) = library {
+        v.push((l, "Library"));
+    }
+    if let Some(b) = std::env::var_os("TANDEM_SHELF_BUILTIN").map(PathBuf::from) {
+        v.push((b, "Built in"));
+    }
+    v
+}
+
+/// Where the discs are inside a shelf folder: images and cue sheets, and
+/// folders that are discs; other folders are searched (a few levels deep).
+fn find_discs(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
+    entries.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    for p in &entries {
+        if p.is_dir() {
+            if is_disc_folder(p) {
+                out.push(p.clone());
+            } else if depth > 0 {
+                find_discs(p, depth - 1, out);
+            }
+        } else if has_ext(p, &["iso"]) {
+            out.push(p.clone());
+        } else if has_ext(p, &["cue"]) {
+            // a .cue beside an image of the same disc: the image is the disc
+            let stem = p.with_extension("iso");
+            if !stem.exists() {
+                out.push(p.clone());
+            }
+        }
+    }
+}
+
+fn has_ext(p: &Path, exts: &[&str]) -> bool {
+    p.extension().is_some_and(|x| exts.iter().any(|e| x.eq_ignore_ascii_case(e)))
+}
+
+/// A folder that is itself a disc (rather than a folder of discs).
+fn is_disc_folder(p: &Path) -> bool {
+    if p.join("TANDEM.TOML").exists() || p.join("tandem.toml").exists() || p.join("VIDEO_TS").is_dir() {
+        return true;
+    }
+    // an album: music files and no cue sheet (a cue sheet makes it a disc image)
+    let Ok(rd) = std::fs::read_dir(p) else { return false };
+    let mut music = false;
+    for e in rd.flatten() {
+        let q = e.path();
+        if has_ext(&q, &["cue"]) {
+            return false;
+        }
+        music |= crate::music::is_music(&q);
+    }
+    music
+}
+
+type ShelfCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, Option<ShelfDisc>)>;
+static SHELF_CACHE: Mutex<Option<ShelfCache>> = Mutex::new(None);
+
+fn stamp(p: &Path) -> std::time::SystemTime {
+    std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
+}
+
+/// Every disc on the shelves. Discs are probed once and remembered until
+/// they change, so a big library opens quickly after the first look.
+pub fn shelf_scan() -> Vec<ShelfDisc> {
+    let mut out = Vec::new();
+    for (dir, name) in shelf_dirs() {
+        let mut paths = Vec::new();
+        find_discs(&dir, 3, &mut paths);
+        for p in paths {
+            out.extend(shelf_entry(&p, name));
+        }
+    }
+    out
+}
+
+fn shelf_entry(p: &Path, shelf: &'static str) -> Option<ShelfDisc> {
+    let t = stamp(p);
+    if let Some((when, d)) = SHELF_CACHE.lock().unwrap().get_or_insert_with(Default::default).get(p) {
+        if *when == t {
+            return d.clone().map(|mut d| {
+                d.shelf = shelf;
+                d
+            });
+        }
+    }
+    let d = describe(p, shelf);
+    SHELF_CACHE.lock().unwrap().get_or_insert_with(Default::default).insert(p.to_path_buf(), (t, d.clone()));
+    d
+}
+
+/// Look at a disc for the shelf: what it is, its name and its cover.
+fn describe(p: &Path, shelf: &'static str) -> Option<ShelfDisc> {
+    let src = source_for(p);
+    let mk = |label: String, kind: String, class: DiscClass, artist: Option<String>, cover: Option<Cover>| {
+        Some(ShelfDisc { label, kind, class, path: p.to_path_buf(), artist, cover, shelf })
+    };
+    let image_cover = |dir: &Path| crate::music::folder_cover(dir).map(Cover::File);
+    match probe(&src, None) {
+        BayA::Loaded(Disc::Game { manifest, .. }) => {
+            let cover = if p.is_dir() { ["COVER.PNG", "cover.png", "ICON.PNG", "icon.png"].iter().map(|n| p.join(n)).find(|q| q.exists()).map(Cover::File) } else { None };
+            let artist = (!manifest.publisher.is_empty()).then(|| manifest.publisher.clone());
+            mk(manifest.title, "Game disc".into(), DiscClass::Game, artist, cover)
+        }
+        BayA::Loaded(Disc::Audio { tracks }) => {
+            let n = tracks.len();
+            let info = album_info(&src);
+            let label = info.album.clone().unwrap_or_else(|| shelf_name(p));
+            let cover = audio_cover(&src);
+            mk(label, format!("Audio CD · {n} tracks"), DiscClass::Audio, info.artist, cover)
+        }
+        BayA::Loaded(Disc::DvdVideo { label }) => {
+            let cover = if p.is_dir() { image_cover(p) } else { None };
+            let label = if label.is_empty() || label.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) && p.file_stem().is_some() { shelf_name(p) } else { label };
+            mk(label, "DVD Video".into(), DiscClass::Video, None, cover)
+        }
+        BayA::Loaded(Disc::Data { label }) if !p.is_dir() => {
+            let label = if label.is_empty() || label == "Unknown disc" { shelf_name(p) } else { label };
+            mk(label, "Data disc".into(), DiscClass::Data, None, None)
+        }
+        _ => None,
+    }
+}
+
+/// What an audio disc's own files say about it: album, artist and track
+/// titles (from tags, or a cue sheet's TITLE/PERFORMER lines).
+#[derive(Clone, Debug, Default)]
+pub struct AlbumInfo {
+    pub album: Option<String>,
+    pub artist: Option<String>,
+    pub titles: Vec<String>,
+}
+
+pub fn album_info(src: &Source) -> AlbumInfo {
+    let mut info = AlbumInfo::default();
+    match src {
+        Source::Folder(p) => {
+            for f in crate::music::folder_tracks(p) {
+                let t = crate::music::tags(&f);
+                if info.album.is_none() {
+                    info.album = t.album.clone();
+                }
+                if info.artist.is_none() {
+                    info.artist = t.album_artist.clone().or(t.artist.clone());
+                }
+                info.titles.push(t.title.unwrap_or_else(|| shelf_name(&f).trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '.').to_string()));
+            }
+        }
+        Source::Image(p) if has_ext(p, &["cue"]) => {
+            if let Some(c) = crate::cue::parse(p) {
+                info.album = c.title.clone();
+                info.artist = c.performer.clone();
+                info.titles = c.tracks.iter().filter(|t| t.audio).map(|t| t.title.clone().unwrap_or_default()).collect();
+                // a single-file rip: the tags may say more than the sheet
+                if info.album.is_none() {
+                    if let Some(t) = c.tracks.first().filter(|t| crate::music::is_music(&t.file)) {
+                        let tags = crate::music::tags(&t.file);
+                        info.album = tags.album;
+                        info.artist = info.artist.or(tags.album_artist).or(tags.artist);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if info.titles.iter().all(|t| t.is_empty()) {
+        info.titles.clear();
+    }
+    info
 }
 
 fn watch(fixed: Option<PathBuf>, shared: Arc<Mutex<(u64, BayA, Option<Source>)>>, tray: Arc<Mutex<(u64, Tray)>>) {
@@ -284,10 +490,19 @@ fn run_watch(shared: Arc<Mutex<(u64, BayA, Option<Source>)>>, tray: Arc<Mutex<(u
 fn probe(src: &Source, previous: Option<&BayA>) -> BayA {
     match src {
         Source::Device(p) => probe_device(p, previous),
-        Source::Image(p) => match File::open(p) {
-            Ok(f) => BayA::Loaded(read_data_disc(&|lba, buf| f.read_exact_at(buf, lba as u64 * 2048).is_ok())),
-            Err(e) => BayA::NoAccess(e.to_string()),
-        },
+        Source::Image(p) => {
+            if has_ext(p, &["cue"]) {
+                let Some(cue) = crate::cue::parse(p) else { return BayA::NoAccess("Unreadable cue sheet".into()) };
+                if !cue.tracks.is_empty() && cue.tracks.iter().all(|t| t.audio) {
+                    let tracks = cue.tracks.iter().map(|t| Track { number: t.number, start: t.lba, sectors: t.sectors, audio: true }).collect();
+                    return BayA::Loaded(Disc::Audio { tracks });
+                }
+            }
+            match crate::cue::SectorReader::open(p) {
+                Ok(r) => BayA::Loaded(read_data_disc(&|lba, buf| r.read(lba, buf))),
+                Err(e) => BayA::NoAccess(e.to_string()),
+            }
+        }
         Source::Folder(p) => BayA::Loaded(probe_folder(p)),
     }
 }
@@ -514,13 +729,6 @@ fn read_data_disc(read: &dyn Fn(u32, &mut [u8]) -> bool) -> Disc {
 // Folders standing in for discs
 // --------------------------------------------------------------------------
 
-pub fn folder_wavs(p: &Path) -> Vec<PathBuf> {
-    let mut wavs: Vec<PathBuf> = std::fs::read_dir(p)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav"))).collect())
-        .unwrap_or_default();
-    wavs.sort();
-    wavs
-}
 
 fn probe_folder(p: &Path) -> Disc {
     let label = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -534,19 +742,16 @@ fn probe_folder(p: &Path) -> Disc {
     if p.join("VIDEO_TS").is_dir() {
         return Disc::DvdVideo { label };
     }
-    let wavs = folder_wavs(p);
-    if !wavs.is_empty() {
+    let files = crate::music::folder_tracks(p);
+    if !files.is_empty() {
         // Lay the tracks out as on a CD: 2-second pregap, then back to back.
         let mut lba = 150u32;
-        let tracks = wavs
+        let tracks = files
             .iter()
             .enumerate()
-            .map(|(i, w)| {
-                let frames = hound::WavReader::open(w).map(|r| {
-                    let spec = r.spec();
-                    (r.duration() as u64 * 44_100 / spec.sample_rate.max(1) as u64) as u32
-                }).unwrap_or(0);
-                let sectors = frames.div_ceil(SECTOR_FRAMES);
+            .map(|(i, f)| {
+                let frames = track_frames(f);
+                let sectors = (frames as u32).div_ceil(SECTOR_FRAMES);
                 let t = Track { number: i as u8 + 1, start: lba, sectors, audio: true };
                 lba += sectors;
                 t
@@ -557,11 +762,29 @@ fn probe_folder(p: &Path) -> Disc {
     Disc::Data { label }
 }
 
+/// A music file's length in 44.1 kHz frames: from its header, or by
+/// decoding it when the header doesn't say (some MP3s).
+fn track_frames(f: &Path) -> u64 {
+    if has_ext(f, &["wav"]) {
+        if let Ok(r) = hound::WavReader::open(f) {
+            return r.duration() as u64 * 44_100 / r.spec().sample_rate.max(1) as u64;
+        }
+    }
+    crate::music::tags(f).frames.unwrap_or_else(|| crate::music::decode(f).map(|d| d.len() as u64).unwrap_or(0))
+}
+
 /// Read a whole ISO 9660 file from any source into memory (small files only).
 #[allow(dead_code)]
 pub fn read_source_file(src: &Source, name: &str) -> Option<Vec<u8>> {
     match src {
         Source::Folder(p) => std::fs::read(p.join(name)).ok(),
+        Source::Image(p) if has_ext(p, &["cue"]) => {
+            let r = crate::cue::SectorReader::open(p).ok()?;
+            let read = |lba: u32, buf: &mut [u8]| r.read(lba, buf);
+            let (_, lba, size) = iso_root(&read)?;
+            let e = iso_dir(&read, lba, size).into_iter().find(|e| e.name.eq_ignore_ascii_case(name))?;
+            iso_read_file(&read, &e, 256 * 1024 * 1024)
+        }
         Source::Image(p) | Source::Device(p) => {
             let mut f = File::open(p).ok()?;
             let read = move |lba: u32, buf: &mut [u8]| {

@@ -410,7 +410,8 @@ impl Home {
         let cd = self.cd.as_ref()?;
         let (t, secs) = cd.position()?;
         let state = if cd.paused() { "Paused" } else { "Playing" };
-        Some(format!("{state} · Track {} · {}", cd.tracks.get(t).map(|t| t.number).unwrap_or(1), mmss(secs)))
+        let name = cd.title(t).map(|s| crate::cdscreen::fit(&s, 22)).unwrap_or_else(|| format!("Track {}", cd.tracks.get(t).map(|t| t.number).unwrap_or(1)));
+        Some(format!("{state} · {name} · {}", mmss(secs)))
     }
 
     pub fn text_entry(&self) -> bool {

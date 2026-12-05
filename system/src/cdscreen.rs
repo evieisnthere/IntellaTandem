@@ -27,10 +27,20 @@ pub struct CdScreen {
     idle: f32,
     /// The mode name, shown briefly when it changes.
     label: f32,
+    cover_gen: u32,
 }
 
 /// Idle seconds of playback before the visualiser fills the screen.
 const AUTO_VIZ: f32 = 25.0;
+
+/// Shorten to `n` characters with an ellipsis.
+pub fn fit(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n - 1).collect::<String>().trim_end())
+    }
+}
 
 pub fn mmss(secs: f32) -> String {
     let s = secs.max(0.0) as u32;
@@ -40,7 +50,7 @@ pub fn mmss(secs: f32) -> String {
 impl CdScreen {
     pub fn new(player: &CdPlayer) -> CdScreen {
         let sel = player.position().map(|p| p.0).unwrap_or(0);
-        CdScreen { sel, appear: 0.0, spin: 0.0, closed: false, viz: Visualiser::new(), full: false, full_k: 0.0, idle: 0.0, label: 0.0 }
+        CdScreen { sel, appear: 0.0, spin: 0.0, closed: false, viz: Visualiser::new(), full: false, full_k: 0.0, idle: 0.0, label: 0.0, cover_gen: 0 }
     }
 
     pub fn tick(&mut self, dt: f32, player: &CdPlayer) {
@@ -49,6 +59,10 @@ impl CdScreen {
         if playing {
             // 500 rpm or so, slowed for the eye
             self.spin += dt * 4.0;
+        }
+        if player.cover_gen != self.cover_gen {
+            self.cover_gen = player.cover_gen;
+            self.viz.art = player.cover.clone();
         }
         let (frames, rate) = player.scope();
         self.viz.update(dt, &frames, rate, playing);
@@ -188,12 +202,16 @@ impl CdScreen {
         let total: f32 = player.tracks.iter().map(|t| t.seconds()).sum();
         let length = player.tracks.get(track).map(|t| t.seconds()).unwrap_or(0.0);
 
-        text.draw_shadowed(pix, Weight::SemiBold, "CD Player", 24.0, 56.0, 72.0, Rgba::WHITE.alpha(a), Align::Left);
-        text.draw_shadowed(pix, Weight::Regular, &format!("Audio CD  ·  {} tracks  ·  {}", player.tracks.len(), mmss(total)),
+        let (title, by) = match &player.album {
+            Some((album, artist)) => (fit(album, 30), if artist.is_empty() { "Audio CD".to_string() } else { fit(artist, 30) }),
+            None => ("CD Player".to_string(), "Audio CD".to_string()),
+        };
+        text.draw_shadowed(pix, Weight::SemiBold, &title, 24.0, 56.0, 72.0, Rgba::WHITE.alpha(a), Align::Left);
+        text.draw_shadowed(pix, Weight::Regular, &format!("{by}  ·  {} tracks  ·  {}", player.tracks.len(), mmss(total)),
                            13.0, 56.0, 94.0, Rgba::WHITE.alpha(0.65 * a), Align::Left);
 
         // The disc, ringed by the music.
-        self.viz.halo(pix, a * (1.0 - fk), 150.0, 228.0, 0.62);
+        self.viz.halo(pix, a * (1.0 - fk), 150.0, 228.0, 0.62, self.viz.art.as_ref());
         // VFD readout.
         let (vx, vy) = (56.0, 340.0);
         fill_rounded(pix, vx, vy - 26.0, 260.0, 74.0, 6.0, Rgba(2, 6, 8, 200).alpha(a));
@@ -266,7 +284,8 @@ impl CdScreen {
             let al = if f { 1.0 } else { 0.7 };
             let w = if f { Weight::SemiBold } else { Weight::Regular };
             text.draw_shadowed(pix, w, &format!("{:02}", t.number), 14.0, lx + 10.0, y, Rgba::WHITE.alpha(al * a * 0.7), Align::Left);
-            text.draw_shadowed(pix, w, &format!("Track {}", t.number), 14.0, lx + 40.0, y, Rgba::WHITE.alpha(al * a), Align::Left);
+            let name = player.title(i).filter(|s| !s.is_empty()).map(|s| fit(&s, 19)).unwrap_or_else(|| format!("Track {}", t.number));
+            text.draw_shadowed(pix, w, &name, 14.0, lx + 40.0, y, Rgba::WHITE.alpha(al * a), Align::Left);
             text.draw_shadowed(pix, Weight::Regular, &mmss(t.seconds()), 13.0, lx + 214.0, y, Rgba::WHITE.alpha(al * a * 0.8), Align::Right);
         }
         ui::hints_at(pix, text, &[("I", "Play/Pause"), ("← →", "Skip"), ("III", "Visualiser"), ("Start", "Repeat"), ("II", "Back")], a);

@@ -122,6 +122,8 @@ pub struct Visualiser {
     sparks: Vec<Spark>,
     trail: Pixmap,
     rng: u32,
+    /// Album art for the disc label, when known.
+    pub art: Option<Pixmap>,
 }
 
 impl Visualiser {
@@ -142,6 +144,7 @@ impl Visualiser {
             sparks: Vec::new(),
             trail: Pixmap::new(640, 480).unwrap(),
             rng: 0x2003_1114,
+            art: None,
         }
     }
 
@@ -246,7 +249,7 @@ impl Visualiser {
         match self.mode {
             Mode::Spectrum => self.spectrum(pix, a),
             Mode::Phosphor => self.phosphor(pix, a),
-            Mode::Halo => self.halo(pix, a, 320.0, 232.0, 1.0),
+            Mode::Halo => self.halo(pix, a, 320.0, 232.0, 1.0, self.art.as_ref()),
             Mode::Horizon => self.horizon(pix, a),
         }
     }
@@ -340,7 +343,7 @@ impl Visualiser {
 
     /// The disc ringed by the spectrum. Also used, small, beside the CD
     /// player's track list (`scale` < 1).
-    pub fn halo(&self, pix: &mut Pixmap, a: f32, cx: f32, cy: f32, scale: f32) {
+    pub fn halo(&self, pix: &mut Pixmap, a: f32, cx: f32, cy: f32, scale: f32, label: Option<&Pixmap>) {
         let pulse = 1.0 + self.beat * 0.08;
         let r0 = 78.0 * scale * pulse;
         // two mirrored rings of bars
@@ -359,9 +362,23 @@ impl Visualiser {
         let r = r0 - 8.0 * scale;
         if let Some(p) = gfx::circle(cx, cy, r) {
             gfx::fill_path(pix, &p, Rgba(8, 14, 18, 255).alpha(0.8 * a));
+            // the album art printed on the disc, turning with it
+            if let (Some(art), Some(mut mask)) = (label, tiny_skia::Mask::new(pix.width(), pix.height())) {
+                mask.fill_path(&p, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+                let k = 2.0 * r / art.width().min(art.height()).max(1) as f32;
+                let t = tiny_skia::Transform::from_translate(-(art.width() as f32) / 2.0, -(art.height() as f32) / 2.0)
+                    .post_scale(k, k)
+                    .post_rotate(self.spin.to_degrees() * 0.35)
+                    .post_translate(cx, cy);
+                let paint = tiny_skia::PixmapPaint { opacity: 0.92 * a, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+                pix.draw_pixmap(0, 0, art.as_ref(), &paint, t, Some(&mask));
+            }
             gfx::stroke_path(pix, &p, Rgba::WHITE.alpha(0.8 * a), 2.0 * scale);
         }
         if let Some(p) = gfx::circle(cx, cy, r * 0.24) {
+            if label.is_some() {
+                gfx::fill_path(pix, &p, Rgba(4, 6, 10, 255).alpha(0.9 * a));
+            }
             gfx::stroke_path(pix, &p, Rgba::WHITE.alpha(0.8 * a), 2.0 * scale);
         }
         // rainbow sheen sweeping round, like light on a real CD

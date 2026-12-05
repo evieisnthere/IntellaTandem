@@ -48,6 +48,9 @@ pub struct CdPlayer {
     pub titles: Vec<String>,
     /// Album and artist, when known.
     pub album: Option<(String, String)>,
+    /// Cover art, and a counter that changes when it does.
+    pub cover: Option<tiny_skia::Pixmap>,
+    pub cover_gen: u32,
 }
 
 const BUFFER_FRAMES: usize = 44_100 * 2;
@@ -55,6 +58,8 @@ const CHUNK_SECTORS: u32 = 15;
 
 impl CdPlayer {
     pub fn new(src: Source, tracks: Vec<Track>, audio: &Audio) -> CdPlayer {
+        let info = drive::album_info(&src);
+        let cover = drive::audio_cover(&src).and_then(|c| crate::music::load_cover(&c, 256));
         let stream = new_stream(44_100.0);
         stream.lock().unwrap().gain = 0.9;
         let (tx, rx) = channel();
@@ -64,7 +69,27 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false, titles: Vec::new(), album: None }
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0 };
+        p.set_info(info);
+        p.set_cover(cover);
+        p
+    }
+
+    pub fn set_cover(&mut self, c: Option<tiny_skia::Pixmap>) {
+        if c.is_some() {
+            self.cover = c;
+            self.cover_gen += 1;
+        }
+    }
+
+    /// What the disc's own files say (tags, cue sheet).
+    pub fn set_info(&mut self, info: drive::AlbumInfo) {
+        if !info.titles.is_empty() {
+            self.titles = info.titles;
+        }
+        if let Some(album) = info.album {
+            self.album = Some((album, info.artist.unwrap_or_default()));
+        }
     }
 
     /// A player for a game's CD input: nothing is attached to the system
@@ -78,7 +103,7 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false, titles: Vec::new(), album: None };
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0 };
         p.set_repeat(Repeat::Disc);
         p
     }
@@ -200,6 +225,8 @@ impl Drop for CdPlayer {
 /// Reads audio for one track, chunk by chunk.
 enum TrackReader {
     Device { file: std::fs::File, next: u32, end: u32 },
+    /// Raw CD sectors in a .bin (from a cue sheet).
+    Bin { file: std::fs::File, pos: u64, end: u64 },
     Wav { samples: Vec<[f32; 2]>, pos: usize },
 }
 
@@ -211,42 +238,25 @@ fn open_track(src: &Source, tracks: &[Track], i: usize) -> Result<TrackReader, S
             Ok(TrackReader::Device { file, next: t.start, end: t.start + t.sectors })
         }
         Source::Folder(p) => {
-            let wavs = drive::folder_wavs(p);
-            let path: PathBuf = wavs.get(i).cloned().ok_or("track missing")?;
-            Ok(TrackReader::Wav { samples: load_wav(&path)?, pos: 0 })
+            let files = crate::music::folder_tracks(p);
+            let path: PathBuf = files.get(i).cloned().ok_or("track missing")?;
+            Ok(TrackReader::Wav { samples: crate::music::decode(&path)?, pos: 0 })
+        }
+        Source::Image(p) if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cue")) => {
+            let cue = crate::cue::parse(p).ok_or("Unreadable cue sheet")?;
+            let ct = cue.tracks.iter().find(|c| c.lba == t.start && c.audio).ok_or("track missing")?;
+            if crate::music::is_music(&ct.file) {
+                // one FLAC/WAV for the whole disc: cut this track out of it
+                let all = crate::music::decode(&ct.file)?;
+                let a = (ct.offset / 2352 * SECTOR_FRAMES as u64) as usize;
+                let b = (a + (ct.sectors * SECTOR_FRAMES) as usize).min(all.len());
+                return Ok(TrackReader::Wav { samples: all.get(a.min(b)..b).unwrap_or(&[]).to_vec(), pos: 0 });
+            }
+            let file = std::fs::File::open(&ct.file).map_err(|e| e.to_string())?;
+            Ok(TrackReader::Bin { file, pos: ct.offset, end: ct.offset + ct.sectors as u64 * 2352 })
         }
         Source::Image(_) => Err("Audio tracks can't be read from a disc image".into()),
     }
-}
-
-/// A WAV file as 44.1 kHz stereo floats.
-fn load_wav(path: &std::path::Path) -> Result<Vec<[f32; 2]>, String> {
-    let mut r = hound::WavReader::open(path).map_err(|e| e.to_string())?;
-    let spec = r.spec();
-    let ch = spec.channels.max(1) as usize;
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect(),
-        hound::SampleFormat::Int => {
-            let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
-            r.samples::<i32>().map(|s| s.unwrap_or(0) as f32 * scale).collect()
-        }
-    };
-    let frames: Vec<[f32; 2]> = raw.chunks(ch).map(|f| [f[0], if ch > 1 { f[1] } else { f[0] }]).collect();
-    if spec.sample_rate == 44_100 || frames.is_empty() {
-        return Ok(frames);
-    }
-    let step = spec.sample_rate as f64 / 44_100.0;
-    let n = (frames.len() as f64 / step) as usize;
-    Ok((0..n)
-        .map(|i| {
-            let x = i as f64 * step;
-            let j = x as usize;
-            let f = (x - j as f64) as f32;
-            let a = frames[j];
-            let b = frames[(j + 1).min(frames.len() - 1)];
-            [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
-        })
-        .collect())
 }
 
 impl TrackReader {
@@ -266,6 +276,23 @@ impl TrackReader {
                 }
                 *next += n;
                 Some(Ok(raw.chunks_exact(2).map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]).collect()))
+            }
+            TrackReader::Bin { file, pos, end } => {
+                use std::os::unix::fs::FileExt;
+                if *pos >= *end {
+                    return None;
+                }
+                let n = (CHUNK_SECTORS as u64 * 2352).min(*end - *pos) as usize;
+                let mut raw = vec![0u8; n];
+                let ok = file.read_exact_at(&mut raw, *pos).is_ok();
+                *pos += n as u64;
+                if !ok {
+                    return Some(Err("Read error".into()));
+                }
+                Some(Ok(raw
+                    .chunks_exact(4)
+                    .map(|b| [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0, i16::from_le_bytes([b[2], b[3]]) as f32 / 32768.0])
+                    .collect()))
             }
             TrackReader::Wav { samples, pos } => {
                 if *pos >= samples.len() {

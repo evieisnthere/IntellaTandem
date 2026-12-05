@@ -16,6 +16,7 @@
 mod art;
 mod audio;
 mod cdaudio;
+mod cue;
 mod cdscreen;
 mod visualiser;
 mod config;
@@ -26,6 +27,7 @@ mod gfx;
 mod home;
 mod input;
 mod lcd;
+mod music;
 mod pages;
 mod profiles;
 mod quick;
@@ -436,7 +438,7 @@ fn main() {
         // what the quick menu's Bay A page would offer
         let d = drive::Drive::none();
         for disc in d.shelf() {
-            println!("{:32} {:24} {}", disc.label, disc.kind, disc.path.display());
+            println!("{:9} {:28} {:20} {:24} {:5} {}", disc.shelf, disc.label, disc.artist.as_deref().unwrap_or("-"), disc.kind, if disc.cover.is_some() { "cover" } else { "" }, disc.path.display());
         }
         return;
     }
