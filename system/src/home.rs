@@ -63,6 +63,8 @@ enum App {
 
 #[derive(Clone)]
 enum Act {
+    /// Open the disc shelf to put a disc in Bay A.
+    Shelf,
     Panel(Panel),
     Open(PageKind),
     App(AppKind),
@@ -150,12 +152,11 @@ fn build(console: &Console, profile: Option<&Profile>, bay: &BayA, x: &Extra) ->
 
     let un = |s: &str| Act::Unavailable(s.into());
     let bay_a = match bay {
-        BayA::NoDrive => item("Bay A", "No disc drive found on this computer".into(), ph(Placeholder::NoDrive),
-                              un("Connect a CD/DVD drive, or start with --bay-a to use a disc image")),
+        BayA::NoDrive => item("Bay A", "No disc · open the shelf".into(), ph(Placeholder::NoDisc), Act::Shelf),
         BayA::NoAccess(e) => item("Bay A", e.clone(), ph(Placeholder::NoDrive),
                                   un("The drive can't be read: check you're in the 'cdrom' group")),
-        BayA::Empty => item("Bay A", "No disc inserted".into(), ph(Placeholder::NoDisc), un("Insert a game disc into Bay A")),
-        BayA::TrayOpen => item("Bay A", "Tray open".into(), ph(Placeholder::NoDisc), un("Close the tray")),
+        BayA::Empty => item("Bay A", "No disc · open the shelf".into(), ph(Placeholder::NoDisc), Act::Shelf),
+        BayA::TrayOpen => item("Bay A", "Tray open · pick a disc".into(), ph(Placeholder::NoDisc), Act::Shelf),
         BayA::Reading => item("Bay A", "Reading disc…".into(), ph(Placeholder::Busy), un("Reading the disc…")),
         BayA::Loaded(Disc::Audio { tracks }) => item("Bay A", format!("Audio CD · {} tracks", tracks.len()),
                                                      ph(Placeholder::EmptyCd), Act::App(AppKind::Cd)),
@@ -694,6 +695,10 @@ impl Home {
                         self.panel = Some((p.clone(), 0.0));
                         audio.note(SCALE[3], 0.16, Tone::Pluck);
                         audio.note_after(SCALE[5], 0.16, Tone::Pluck, 0.06);
+                    }
+                    Act::Shelf => {
+                        audio.note(SCALE[3], 0.16, Tone::Pluck);
+                        ctx.effects.push(crate::pages::Effect::OpenShelf);
                     }
                     Act::Unavailable(reason) => {
                         self.toast = Some((reason.clone(), 2.6));

@@ -15,6 +15,7 @@ use crate::input::Action;
 use crate::pages::{Ctx, Effect};
 use crate::profiles::{self, Profile};
 use crate::quick::{Quick, QuickEvent};
+use crate::shelfview::{ShelfEvent, ShelfView};
 use crate::setup::Setup;
 use crate::ui::{smooth, Notifications};
 
@@ -57,6 +58,7 @@ pub struct Shell {
     fake_hour: Option<f32>,
     notes: Notifications,
     quick: Option<Quick>,
+    shelf: Option<ShelfView>,
     idle: f32,
     saver: Option<f32>,
     /// Hardware to switch to at the next power-on.
@@ -95,6 +97,7 @@ impl Shell {
             fake_hour,
             notes: Notifications::default(),
             quick: None,
+            shelf: None,
             idle: 0.0,
             saver: None,
             pending: None,
@@ -299,6 +302,22 @@ impl Shell {
             self.saver = Some(0.0);
         }
 
+        // The disc shelf sits above everything but the quick menu's exit.
+        if let Some(sv) = &mut self.shelf {
+            let mut events: Vec<ShelfEvent> = sv.tick(dt).into_iter().collect();
+            for &a in &actions {
+                events.extend(sv.handle(a, &self.audio));
+            }
+            actions.clear();
+            for e in events {
+                if let ShelfEvent::Tray(t) = e {
+                    self.drive.set_tray(t);
+                }
+            }
+            if self.shelf.as_ref().is_some_and(|s| s.gone()) {
+                self.shelf = None;
+            }
+        }
         // The quick menu sits above the home screen and setup.
         if let Some(q) = &mut self.quick {
             q.tick(dt);
@@ -320,7 +339,7 @@ impl Shell {
                 }
                 Some(QuickEvent::Restart) => self.power_off(AfterPower::Reboot),
                 Some(QuickEvent::PowerOff) => self.power_off(AfterPower::Quit),
-                Some(QuickEvent::Tray(t)) => self.drive.set_tray(t),
+                Some(QuickEvent::Shelf) => self.shelf = Some(ShelfView::new(&self.drive)),
                 Some(QuickEvent::QuitGame) => {
                     if let Scene::Home(h) = &mut self.scene {
                         h.quit_game(&self.audio);
@@ -371,7 +390,7 @@ impl Shell {
             Scene::Home(_) if !paused => {
                 self.poll_drive();
                 let Scene::Home(home) = &mut self.scene else { return };
-                if self.quick.is_some() {
+                if self.quick.is_some() || self.shelf.is_some() {
                     return;
                 }
                 let mut ctx = Ctx {
@@ -390,6 +409,7 @@ impl Shell {
                     match e {
                         Effect::Notify(t, icon) => self.notes.push(&t, icon, &self.audio),
                         Effect::Refresh => refresh = true,
+                        Effect::OpenShelf => self.shelf = Some(ShelfView::new(&self.drive)),
                         Effect::SignIn(p) => self.sign_in(p),
                         Effect::RunSetup => {
                             let make = self.profile.is_none();
@@ -464,6 +484,9 @@ impl Shell {
             }
             if let Some(q) = &self.quick {
                 q.draw(pix, &mut self.text);
+            }
+            if let Some(s) = &self.shelf {
+                s.draw(pix, &mut self.text);
             }
         }
         if let Some(sel) = self.host_menu {

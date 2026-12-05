@@ -33,6 +33,7 @@ mod profiles;
 mod quick;
 mod runtime;
 mod setup;
+mod shelfview;
 mod shell;
 mod store;
 mod storescreen;
@@ -342,13 +343,14 @@ fn capture(dir: &str) {
         Real(1.5), Wait(1.0), Do(Down), Wait(0.6), Shot("i01_install_item"), Do(Confirm), Real(0.3), Wait(0.2),
         Shot("i02_copying"), Real(1.0), Wait(1.0), Shot("i03_installed"), Do(Down), Wait(0.6), Shot("i04_games"),
     ];
-    // the virtual tray: insert PIP from the shelf, play, swap in a music CD
+    // the disc shelf: browse it, put an album in, come back, eject it
     let tray = [
-        Real(0.5), Wait(1.0), Do(Home), Wait(0.5), Shot("t01_quick_menu"), Do(Confirm), Wait(0.5), Shot("t02_shelf"),
-        Do(Down), Do(Down), Do(Confirm), Real(2.2), Wait(0.5), Shot("t03_pip_inserted"), Do(Confirm), Wait(3.0), Real(1.0),
-        Wait(2.0), Shot("t04_pip_title"), Do(Start), Wait(2.0), Shot("t05_pip_hub"), Do(Home), Wait(0.4), Do(Down),
-        Do(Confirm), Wait(0.5), Shot("t06_shelf_in_game"), Do(Down), Do(Down), Do(Down), Do(Confirm), Real(2.2), Wait(1.0),
-        Shot("t07_music_cd_in_game"), Real(2.0), Wait(1.0), Shot("t08_cd_playing"),
+        Real(0.5), Wait(1.0), Do(Home), Wait(0.5), Shot("t01_quick_menu"), Do(Confirm), Real(1.5), Wait(0.6),
+        Shot("t02_shelf_games"), Do(Right), Wait(0.5), Shot("t03_next_game"), Do(Down), Wait(0.5), Shot("t04_music"),
+        Do(Right), Wait(0.5), Shot("t05_album"), Do(Confirm), Wait(0.3), Shot("t06_tray_out"), Wait(0.35),
+        Shot("t07_disc_to_tray"), Wait(0.6), Shot("t08_reading"), Real(2.5), Wait(1.0), Shot("t09_home_after"),
+        Do(Home), Wait(0.4), Do(Confirm), Real(0.5), Wait(0.6), Shot("t10_in_bay"), Do(Alt), Wait(0.45),
+        Shot("t11_eject"), Wait(1.0), Do(Down), Wait(0.5), Shot("t12_video"),
     ];
     let main_script = [
         Wait(1.3), Shot("01_boot_logo_in"), Wait(1.7), Shot("02_boot_logo"),

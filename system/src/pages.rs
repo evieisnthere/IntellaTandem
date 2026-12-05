@@ -23,6 +23,8 @@ pub enum Effect {
     SignIn(Profile),
     /// Console settings or profiles changed: refresh what the home screen shows.
     Refresh,
+    /// Open the disc shelf over the home screen.
+    OpenShelf,
 }
 
 pub struct Ctx<'a> {
