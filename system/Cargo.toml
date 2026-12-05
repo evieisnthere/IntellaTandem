@@ -31,3 +31,6 @@ tandem-sdk = { path = "../sdk/tools" }
 wasmtime = { version = "51", default-features = false, features = ["async", "cranelift", "runtime", "std", "parallel-compilation", "pooling-allocator"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "pcm", "wav", "isomp4", "aac"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+sha1_smol = "1.0.1"
+base64 = "0.23.1"
+serde_json = "1.0.154"

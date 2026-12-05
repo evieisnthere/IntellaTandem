@@ -184,7 +184,6 @@ pub fn load_cover(c: &crate::drive::Cover, size: u32) -> Option<tiny_skia::Pixma
     let bytes = match c {
         crate::drive::Cover::File(p) => std::fs::read(p).ok()?,
         crate::drive::Cover::Embedded(p) => embedded_cover(p)?,
-        crate::drive::Cover::Bytes(b) => b.to_vec(),
     };
     load_image(&bytes, size)
 }

@@ -51,6 +51,9 @@ pub struct CdPlayer {
     /// Cover art, and a counter that changes when it does.
     pub cover: Option<tiny_skia::Pixmap>,
     pub cover_gen: u32,
+    /// An online lookup in progress (see cdinfo).
+    lookup: Option<crate::cdinfo::Pending>,
+    source: Source,
 }
 
 const BUFFER_FRAMES: usize = 44_100 * 2;
@@ -59,6 +62,7 @@ const CHUNK_SECTORS: u32 = 15;
 impl CdPlayer {
     pub fn new(src: Source, tracks: Vec<Track>, audio: &Audio) -> CdPlayer {
         let info = drive::album_info(&src);
+        let src_copy = src.clone();
         let cover = drive::audio_cover(&src).and_then(|c| crate::music::load_cover(&c, 256));
         let stream = new_stream(44_100.0);
         stream.lock().unwrap().gain = 0.9;
@@ -69,7 +73,7 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0 };
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0, lookup: None, source: src_copy };
         p.set_info(info);
         p.set_cover(cover);
         p
@@ -79,6 +83,17 @@ impl CdPlayer {
         if c.is_some() {
             self.cover = c;
             self.cover_gen += 1;
+        }
+    }
+
+    /// Name the disc online, if its own files didn't (a real CD, or a cue
+    /// sheet without titles).
+    pub fn look_up_online(&mut self) {
+        if self.album.is_some() && !self.titles.is_empty() && self.cover.is_some() {
+            return;
+        }
+        if let Some(id) = crate::cdinfo::id_for(&self.source, &self.tracks) {
+            self.lookup = Some(crate::cdinfo::look_up(id));
         }
     }
 
@@ -95,6 +110,7 @@ impl CdPlayer {
     /// A player for a game's CD input: nothing is attached to the system
     /// mixer; the Chorus reads [`CdPlayer::stream`].
     pub fn for_game(src: Source, tracks: Vec<Track>) -> CdPlayer {
+        let src_copy = src.clone();
         let stream = new_stream(44_100.0);
         let (tx, rx) = channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -103,7 +119,7 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0 };
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false, titles: Vec::new(), album: None, cover: None, cover_gen: 0, lookup: None, source: src_copy };
         p.set_repeat(Repeat::Disc);
         p
     }
@@ -201,6 +217,23 @@ impl CdPlayer {
 
     /// After the last track: stop cleanly.
     pub fn tick(&mut self) {
+        let answer = self.lookup.as_ref().and_then(|l| l.lock().unwrap().take());
+        if let Some(found) = answer {
+            self.lookup = None;
+            if let Some(f) = found {
+                // what the disc says for itself wins over the lookup
+                if self.titles.is_empty() && f.titles.len() == self.tracks.len() {
+                    self.titles = f.titles;
+                }
+                if self.album.is_none() {
+                    self.album = Some((f.album, f.artist));
+                }
+                if self.cover.is_none() {
+                    let c = f.cover.as_deref().and_then(|b| crate::music::load_image(b, 256));
+                    self.set_cover(c);
+                }
+            }
+        }
         let done = {
             let sh = self.shared.lock().unwrap();
             sh.finished && self.stream.lock().unwrap().frames.is_empty()

@@ -140,8 +140,6 @@ pub enum Cover {
     File(PathBuf),
     /// Embedded in a music file's tags.
     Embedded(PathBuf),
-    /// Already in memory (fetched from the Cover Art Archive).
-    Bytes(std::sync::Arc<[u8]>),
 }
 
 /// An audio disc's cover: an image beside its files, else art embedded in
@@ -367,9 +365,19 @@ fn describe(p: &Path, shelf: &'static str) -> Option<ShelfDisc> {
         }
         BayA::Loaded(Disc::Audio { tracks }) => {
             let n = tracks.len();
-            let info = album_info(&src);
+            let mut info = album_info(&src);
+            let mut cover = audio_cover(&src);
+            // named online before? (see cdinfo)
+            if info.album.is_none() || cover.is_none() {
+                if let Some((f, jpg)) = crate::cdinfo::id_for(&src, &tracks).and_then(|id| crate::cdinfo::cached(&id)) {
+                    if info.album.is_none() {
+                        info.album = Some(f.album);
+                        info.artist = info.artist.or(Some(f.artist));
+                    }
+                    cover = cover.or(jpg.map(Cover::File));
+                }
+            }
             let label = info.album.clone().unwrap_or_else(|| shelf_name(p));
-            let cover = audio_cover(&src);
             mk(label, format!("Audio CD · {n} tracks"), DiscClass::Audio, info.artist, cover)
         }
         BayA::Loaded(Disc::DvdVideo { label }) => {

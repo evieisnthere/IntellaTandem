@@ -393,7 +393,13 @@ impl Home {
         }
         if !same_disc && !in_game {
             self.cd = match (&bay, &source) {
-                (BayA::Loaded(Disc::Audio { tracks }), Some(src)) => Some(CdPlayer::new(src.clone(), tracks.clone(), audio)),
+                (BayA::Loaded(Disc::Audio { tracks }), Some(src)) => {
+                    let mut p = CdPlayer::new(src.clone(), tracks.clone(), audio);
+                    if console.has_network() {
+                        p.look_up_online();
+                    }
+                    Some(p)
+                }
                 _ => None,
             };
             let keep = matches!((&self.app, &bay), (Some(App::Dvd(_)), BayA::Loaded(Disc::DvdVideo { .. }))) && self.source == source;

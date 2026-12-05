@@ -6,6 +6,7 @@
 //!     intella-tandem --windowed   in a window (for development)
 //!     intella-tandem --bay-a PATH  use a device, disc image or folder as Bay A
 //!     intella-tandem --list-shelf  the discs the virtual tray can insert
+//!     intella-tandem --identify X  name an audio CD (drive or .cue) via MusicBrainz
 //!                                 (default: the computer's own drive)
 //!     intella-tandem --capture DIR
 //!                                 headless: run a scripted session and write
@@ -16,6 +17,7 @@
 mod art;
 mod audio;
 mod cdaudio;
+mod cdinfo;
 mod cue;
 mod cdscreen;
 mod visualiser;
@@ -436,6 +438,38 @@ fn main() {
         run_game(&args[i + 1..]);
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--identify") {
+        // name an audio CD (a drive or a .cue) the way the CD player does
+        let path = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| "/dev/sr0".into()));
+        let (state, src) = drive::probe_path(&path);
+        let drive::BayA::Loaded(drive::Disc::Audio { tracks }) = state else {
+            eprintln!("{}: not an audio CD", path.display());
+            std::process::exit(1);
+        };
+        let Some(id) = cdinfo::id_for(&src, &tracks) else {
+            eprintln!("{}: no table of contents to identify (a folder of files is named by its tags)", path.display());
+            std::process::exit(1);
+        };
+        println!("Disc ID  {id}");
+        let slot = cdinfo::look_up(id);
+        let found = loop {
+            if let Some(f) = slot.lock().unwrap().take() {
+                break f;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        match found {
+            Some(f) => {
+                println!("Album    {}\nArtist   {}\nRelease  https://musicbrainz.org/release/{}", f.album, f.artist, f.release);
+                for (i, t) in f.titles.iter().enumerate() {
+                    println!("  {:02}  {t}", i + 1);
+                }
+                println!("Cover    {}", if f.cover.is_some() { "yes" } else { "none" });
+            }
+            None => println!("Not found (or offline)"),
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--list-shelf") {
         // what the quick menu's Bay A page would offer
         let d = drive::Drive::none();
@@ -445,7 +479,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR] [--list-shelf]");
+        println!("intella-tandem [--windowed] [--bay-a DEVICE|IMAGE.iso|FOLDER] [--capture DIR] [--list-shelf] [--identify DEVICE|DISC.cue]");
         return;
     }
     let bay_a = args.iter().position(|a| a == "--bay-a").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
