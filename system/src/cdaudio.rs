@@ -44,6 +44,10 @@ pub struct CdPlayer {
     audio: Option<Audio>,
     pub repeat: Repeat,
     started: bool,
+    /// Track titles, when known (from the disc's files or an album lookup).
+    pub titles: Vec<String>,
+    /// Album and artist, when known.
+    pub album: Option<(String, String)>,
 }
 
 const BUFFER_FRAMES: usize = 44_100 * 2;
@@ -60,7 +64,7 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false }
+        CdPlayer { tracks, stream, ctl: tx, shared, audio: Some(audio.clone()), repeat: Repeat::Off, started: false, titles: Vec::new(), album: None }
     }
 
     /// A player for a game's CD input: nothing is attached to the system
@@ -74,7 +78,7 @@ impl CdPlayer {
             .name("cd-audio".into())
             .spawn(move || reader(src, tr, st, sh, rx))
             .expect("cd audio thread");
-        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false };
+        let mut p = CdPlayer { tracks, stream, ctl: tx, shared, audio: None, repeat: Repeat::Disc, started: false, titles: Vec::new(), album: None };
         p.set_repeat(Repeat::Disc);
         p
     }
@@ -150,6 +154,20 @@ impl CdPlayer {
             return [0.0; 2];
         }
         self.stream.lock().unwrap().level
+    }
+
+    pub fn title(&self, track: usize) -> Option<String> {
+        self.titles.get(track).filter(|t| !t.is_empty()).cloned()
+    }
+
+    /// The most recently played frames and their rate, for visualisers
+    /// (empty while stopped or paused).
+    pub fn scope(&self) -> (Vec<[f32; 2]>, f32) {
+        if !self.playing() || self.paused() {
+            return (Vec::new(), 0.0);
+        }
+        let s = self.stream.lock().unwrap();
+        (s.scope.iter().copied().collect(), s.scope_rate)
     }
 
     pub fn error(&self) -> Option<String> {

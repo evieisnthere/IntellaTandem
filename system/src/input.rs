@@ -38,6 +38,9 @@ pub enum Action {
     Erase,
     /// Left click at a framebuffer position.
     Click(i16, i16),
+    /// Button III (keyboard C): a screen's extra option, e.g. the CD
+    /// player's visualiser.
+    Alt,
 }
 
 pub struct Input {
@@ -117,6 +120,7 @@ impl Input {
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Action::Confirm,
             KeyCode::Backspace | KeyCode::Escape => Action::Back,
             KeyCode::Tab => Action::Start,
+            KeyCode::KeyC => Action::Alt,
             KeyCode::Home | KeyCode::F1 => Action::Home,
             KeyCode::F10 => Action::HostMenu,
             _ => return,
@@ -145,6 +149,7 @@ impl Input {
                         Button::South => Some(Action::Confirm),
                         Button::East => Some(Action::Back),
                         Button::West if self.text_mode => Some(Action::Erase),
+                        Button::West => Some(Action::Alt),
                         Button::Mode => Some(Action::Home),
                         Button::Start if self.select_held => Some(Action::HostMenu),
                         Button::Start => Some(Action::Start),

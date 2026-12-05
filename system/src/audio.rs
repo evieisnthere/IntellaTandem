@@ -69,7 +69,15 @@ pub struct StreamBuf {
     pub gain: f32,
     /// Peak level of what was just played, for meters.
     pub level: [f32; 2],
+    /// The last few thousand frames actually played (at the output rate,
+    /// before volume), for visualisers.
+    pub scope: std::collections::VecDeque<[f32; 2]>,
+    /// The rate `scope` runs at: the output device's.
+    pub scope_rate: f32,
 }
+
+/// Frames of recent playback a stream keeps for visualisers.
+pub const SCOPE_FRAMES: usize = 4096;
 
 pub type Stream = std::sync::Arc<std::sync::Mutex<StreamBuf>>;
 
@@ -341,6 +349,7 @@ impl Mixer {
         }
         let mut consumed = 0u64;
         let mut peak = [0.0f32; 2];
+        let mut scope: Vec<[f32; 2]> = Vec::new();
         for frame in out.chunks_mut(channels) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             if playing && self.ring.len() >= 4 {
@@ -358,6 +367,7 @@ impl Mixer {
                 r += o[1] * stream_gain;
                 peak[0] = peak[0].max(o[0].abs());
                 peak[1] = peak[1].max(o[1].abs());
+                scope.push(o);
                 self.frac += step;
                 while self.frac >= 1.0 && self.ring.len() >= 4 {
                     self.ring.pop_front();
@@ -406,6 +416,10 @@ impl Mixer {
             let mut g = st.lock().unwrap();
             g.consumed += consumed;
             g.level = [g.level[0] * 0.6 + peak[0] * 0.4, g.level[1] * 0.6 + peak[1] * 0.4];
+            g.scope_rate = rate as f32;
+            g.scope.extend(scope);
+            let extra = g.scope.len().saturating_sub(SCOPE_FRAMES);
+            g.scope.drain(..extra);
         }
     }
 }

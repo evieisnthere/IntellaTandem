@@ -9,6 +9,7 @@ use crate::cdaudio::{CdPlayer, Repeat};
 use crate::gfx::{self, fill_rounded, Align, Rgba, Text, Weight};
 use crate::input::Action;
 use crate::ui::{self, smooth};
+use crate::visualiser::Visualiser;
 
 /// The console's VFD colour.
 pub const VFD: Rgba = Rgba(90, 232, 214, 255);
@@ -18,7 +19,18 @@ pub struct CdScreen {
     appear: f32,
     spin: f32,
     pub closed: bool,
+    viz: Visualiser,
+    /// Full-screen visualiser, and how far it has faded in.
+    full: bool,
+    full_k: f32,
+    /// Seconds without input; the visualiser takes over after a while.
+    idle: f32,
+    /// The mode name, shown briefly when it changes.
+    label: f32,
 }
+
+/// Idle seconds of playback before the visualiser fills the screen.
+const AUTO_VIZ: f32 = 25.0;
 
 pub fn mmss(secs: f32) -> String {
     let s = secs.max(0.0) as u32;
@@ -28,19 +40,56 @@ pub fn mmss(secs: f32) -> String {
 impl CdScreen {
     pub fn new(player: &CdPlayer) -> CdScreen {
         let sel = player.position().map(|p| p.0).unwrap_or(0);
-        CdScreen { sel, appear: 0.0, spin: 0.0, closed: false }
+        CdScreen { sel, appear: 0.0, spin: 0.0, closed: false, viz: Visualiser::new(), full: false, full_k: 0.0, idle: 0.0, label: 0.0 }
     }
 
     pub fn tick(&mut self, dt: f32, player: &CdPlayer) {
         self.appear = (self.appear + dt / 0.25).min(1.0);
-        if player.playing() && !player.paused() {
+        let playing = player.playing() && !player.paused();
+        if playing {
             // 500 rpm or so, slowed for the eye
             self.spin += dt * 4.0;
         }
+        let (frames, rate) = player.scope();
+        self.viz.update(dt, &frames, rate, playing);
+        self.idle += dt;
+        if playing && self.idle > AUTO_VIZ && !self.full {
+            self.full = true;
+            self.label = 2.5;
+        }
+        self.full_k = (self.full_k + if self.full { dt / 0.6 } else { -dt / 0.3 }).clamp(0.0, 1.0);
+        self.label = (self.label - dt).max(0.0);
     }
 
     pub fn handle(&mut self, a: Action, player: &mut CdPlayer, audio: &Audio) {
+        self.idle = 0.0;
         let n = player.tracks.len();
+        // III: open the visualiser, then step through its modes
+        if a == Action::Alt {
+            if self.full {
+                self.viz.mode = self.viz.mode.step(1);
+            }
+            self.full = true;
+            self.label = 2.5;
+            ui::tick(audio, 2);
+            return;
+        }
+        if self.full {
+            match a {
+                Action::Back | Action::Click(..) => {
+                    self.full = false;
+                    ui::tick(audio, 0);
+                    return;
+                }
+                Action::Up | Action::Down => {
+                    self.viz.mode = self.viz.mode.step(if a == Action::Down { 1 } else { -1 });
+                    self.label = 2.5;
+                    ui::tick(audio, 2);
+                    return;
+                }
+                _ => {} // play/pause and skip still work
+            }
+        }
         let a = match a {
             Action::Click(x, y) => {
                 let (x, y) = (x as f32, y as f32);
@@ -128,6 +177,11 @@ impl CdScreen {
 
     pub fn draw(&self, pix: &mut Pixmap, text: &mut Text, player: &CdPlayer) {
         let a = smooth(self.appear);
+        let fk = smooth(self.full_k);
+        if fk >= 1.0 {
+            self.draw_full(pix, text, player, a);
+            return;
+        }
         gfx::darken(pix, 1.0 - 0.45 * a);
         let pos = player.position();
         let (track, secs) = pos.unwrap_or((self.sel, 0.0));
@@ -138,27 +192,8 @@ impl CdScreen {
         text.draw_shadowed(pix, Weight::Regular, &format!("Audio CD  ·  {} tracks  ·  {}", player.tracks.len(), mmss(total)),
                            13.0, 56.0, 94.0, Rgba::WHITE.alpha(0.65 * a), Align::Left);
 
-        // The disc, spinning when playing.
-        let (cx, cy, r) = (150.0, 232.0, 72.0);
-        if let Some(p) = gfx::circle(cx, cy, r) {
-            gfx::stroke_path(pix, &p, Rgba::WHITE.alpha(0.85 * a), 2.0);
-        }
-        if let Some(p) = gfx::circle(cx, cy, r * 0.24) {
-            gfx::stroke_path(pix, &p, Rgba::WHITE.alpha(0.85 * a), 2.0);
-        }
-        for k in 0..2 {
-            let base = self.spin + k as f32 * std::f32::consts::PI;
-            let mut pb = tiny_skia::PathBuilder::new();
-            for i in 0..=12 {
-                let ang = base + i as f32 / 12.0 * 0.9;
-                let (x, y) = (cx + r * 0.66 * ang.cos(), cy + r * 0.66 * ang.sin());
-                if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
-            }
-            if let Some(p) = pb.finish() {
-                gfx::stroke_path(pix, &p, Rgba::WHITE.alpha(0.55 * a), 2.0);
-            }
-        }
-
+        // The disc, ringed by the music.
+        self.viz.halo(pix, a * (1.0 - fk), 150.0, 228.0, 0.62);
         // VFD readout.
         let (vx, vy) = (56.0, 340.0);
         fill_rounded(pix, vx, vy - 26.0, 260.0, 74.0, 6.0, Rgba(2, 6, 8, 200).alpha(a));
@@ -234,6 +269,29 @@ impl CdScreen {
             text.draw_shadowed(pix, w, &format!("Track {}", t.number), 14.0, lx + 40.0, y, Rgba::WHITE.alpha(al * a), Align::Left);
             text.draw_shadowed(pix, Weight::Regular, &mmss(t.seconds()), 13.0, lx + 214.0, y, Rgba::WHITE.alpha(al * a * 0.8), Align::Right);
         }
-        ui::hints_at(pix, text, &[("I", "Play/Pause"), ("← →", "Skip"), ("Start", "Repeat"), ("II", "Back")], a);
+        ui::hints_at(pix, text, &[("I", "Play/Pause"), ("← →", "Skip"), ("III", "Visualiser"), ("Start", "Repeat"), ("II", "Back")], a);
+        if fk > 0.0 {
+            self.draw_full(pix, text, player, a * fk);
+        }
+    }
+
+    fn draw_full(&self, pix: &mut Pixmap, text: &mut Text, player: &CdPlayer, a: f32) {
+        self.viz.draw(pix, a);
+        let (track, secs) = player.position().unwrap_or((self.sel, 0.0));
+        let length = player.tracks.get(track).map(|t| t.seconds()).unwrap_or(0.0);
+        let number = player.tracks.get(track).map(|t| t.number).unwrap_or(1);
+        // a small VFD strip, top left
+        let status = if !player.playing() { "STOP" } else if player.paused() { "PAUSE" } else { "PLAY" };
+        text.draw(pix, Weight::Light, &format!("{:02}", number), 26.0, 40.0, 52.0, VFD.alpha(a), Align::Left);
+        text.draw(pix, Weight::Light, &format!("{}  /  {}", mmss(secs), mmss(length)), 15.0, 84.0, 52.0, VFD.alpha(0.85 * a), Align::Left);
+        text.draw(pix, Weight::Medium, status, 9.0, 84.0, 34.0, VFD.alpha(0.7 * a), Align::Left);
+        if let Some(title) = player.title(track) {
+            text.draw_shadowed(pix, Weight::Regular, &title, 13.0, 40.0, 74.0, Rgba::WHITE.alpha(0.75 * a), Align::Left);
+        }
+        let la = (self.label / 0.5).min(1.0) * a;
+        if la > 0.0 {
+            text.draw_shadowed(pix, Weight::SemiBold, self.viz.mode.name(), 18.0, 600.0, 52.0, Rgba::WHITE.alpha(la), Align::Right);
+            text.draw(pix, Weight::Regular, "III or ↑↓ change   II back", 11.0, 600.0, 70.0, Rgba::WHITE.alpha(0.6 * la), Align::Right);
+        }
     }
 }

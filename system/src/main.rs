@@ -17,6 +17,7 @@ mod art;
 mod audio;
 mod cdaudio;
 mod cdscreen;
+mod visualiser;
 mod config;
 mod drive;
 mod dvd;
@@ -317,6 +318,12 @@ fn capture(dir: &str) {
         Real(0.4), Wait(2.0), Do(Start), Wait(0.3), Shot("m04_cd_track3_repeat"), Do(Confirm), Wait(0.5), Shot("m05_cd_paused"),
         Do(Confirm), Do(Back), Wait(0.8), Shot("m06_now_playing_in_menu"),
     ];
+    let viz = [
+        Real(1.5), Wait(1.0), Do(Left), Do(Left), Wait(0.6), Do(Confirm), Real(0.5), Wait(3.0), Real(0.5),
+        Wait(2.0), Shot("v01_cd_player_halo"), Do(Alt), Real(0.5), Wait(2.0), Shot("v02_spectrum"),
+        Do(Alt), Real(0.5), Wait(2.0), Shot("v03_phosphor"), Do(Alt), Real(0.5), Wait(3.0), Shot("v04_halo"),
+        Do(Alt), Real(0.5), Wait(3.0), Shot("v05_horizon"),
+    ];
     let dvd = [
         Real(1.5), Wait(1.0), Do(Left), Wait(0.6), Shot("d01_video_dvd"), Do(Confirm), Real(3.0), Wait(1.5),
         Shot("d02_dvd_playing"), Real(1.0), Wait(2.0), Do(Confirm), Wait(0.2), Shot("d03_dvd_paused_osd"), Do(Confirm),
@@ -367,6 +374,7 @@ fn capture(dir: &str) {
     let script: Vec<S> = match which.as_str() {
         "media" => setup.into_iter().chain(media).collect(),
         "dvd" => setup.into_iter().chain(dvd).collect(),
+        "viz" => setup.into_iter().chain(viz).collect(),
         "store" => setup.into_iter().chain(store).collect(),
         "install" => setup.into_iter().chain(install).collect(),
         "tray" => setup.into_iter().chain(tray).collect(),
