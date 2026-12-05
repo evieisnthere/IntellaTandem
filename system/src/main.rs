@@ -26,10 +26,12 @@ mod drive;
 mod dvd;
 mod gamescreen;
 mod gfx;
+mod host;
 mod home;
 mod input;
 mod lcd;
 mod music;
+mod padgrab;
 mod pages;
 mod pcgames;
 mod pcscreen;
@@ -79,6 +81,10 @@ struct App {
     lcd_pix: Pixmap,
     /// The player closed the LCD window during this game.
     lcd_closed: bool,
+    /// Inside gamescope: the window's role over PC games (host.rs).
+    host: Option<host::Host>,
+    /// The controllers, taken from a PC game while the menu is over it.
+    pad_grab: Option<Option<padgrab::PadGrab>>,
 }
 
 impl App {
@@ -125,7 +131,18 @@ impl App {
         self.input.poll();
         self.shell.pads = self.input.pad_names();
         self.shell.pad = self.input.pad_state();
-        let actions = self.input.take();
+        let mut actions = self.input.take();
+        // Over a PC game the menu takes the controllers from it (see host.rs).
+        let role = self.shell.host_role();
+        if role == host::Role::Menu {
+            let g = self.pad_grab.get_or_insert_with(padgrab::PadGrab::grab);
+            if let Some(g) = g {
+                g.swap_buttons = self.input.swap_buttons;
+                actions.extend(g.poll());
+            }
+        } else {
+            self.pad_grab = None;
+        }
         self.shell.update(dt, &actions);
         if self.shell.quit {
             event_loop.exit();
@@ -143,8 +160,20 @@ impl App {
                 v.window.set_fullscreen(if fs { None } else { Some(Fullscreen::Borderless(None)) });
             }
         }
-        self.shell.draw(&mut self.pix);
+        let role = self.shell.host_role();
+        if let Some(h) = &mut self.host {
+            h.set(role);
+        }
         let t = (now - self.start).as_secs_f32();
+        if role == host::Role::Hidden && self.host.is_some() {
+            // the game has the screen: don't compete with it for the GPU
+            self.lcd_window(event_loop, t);
+            return;
+        }
+        if let Some(v) = &mut self.video {
+            v.overlay = role == host::Role::Menu && self.host.is_some();
+        }
+        self.shell.draw(&mut self.pix);
         let c = &self.shell.console;
         let (signal, crt, picture) = (c.signal, c.crt, c.picture);
         if let Some(v) = &mut self.video {
@@ -199,7 +228,23 @@ impl ApplicationHandler for App {
         if !self.windowed {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
+        if host::inside_gamescope() {
+            // drawn over games at times, so with an alpha channel
+            attrs = attrs.with_transparent(true);
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        if host::inside_gamescope() {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let xid = window.window_handle().ok().and_then(|h| match h.as_raw() {
+                RawWindowHandle::Xlib(x) => Some(x.window as u32),
+                RawWindowHandle::Xcb(x) => Some(x.window.get()),
+                _ => None,
+            });
+            self.host = xid.and_then(host::Host::new);
+            if self.host.is_none() {
+                eprintln!("gamescope: the console's window isn't an X11 window; PC games will cover it");
+            }
+        }
         window.set_cursor_visible(false);
         match pollster::block_on(Video::new(window, event_loop.owned_display_handle())) {
             Ok(v) => self.video = Some(v),
@@ -292,6 +337,9 @@ fn capture(dir: &str) {
     let home = std::path::Path::new(dir).join("home");
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("TANDEM_HOME", &home);
+    if let Some(g) = std::env::var("TANDEM_GLYPHS").ok().and_then(|g| g.parse().ok()) {
+        ui::GLYPHS.store(g, std::sync::atomic::Ordering::Relaxed);
+    }
     let drive = match std::env::var_os("TANDEM_BAY_A") {
         Some(p) => drive::Drive::start(Some(p.into())),
         None => drive::Drive::none(),
@@ -444,7 +492,9 @@ fn capture(dir: &str) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let all: Vec<String> = std::env::args().collect();
+    host::maybe_reexec(&all);
+    let args: Vec<String> = all[1..].to_vec();
     if let Some(i) = args.iter().position(|a| a == "--capture") {
         capture(args.get(i + 1).map(String::as_str).unwrap_or("capture"));
         return;
@@ -519,6 +569,8 @@ fn main() {
         lcd_video: None,
         lcd_pix: Pixmap::new(640, 480).unwrap(),
         lcd_closed: false,
+        host: None,
+        pad_grab: None,
     };
     event_loop.run_app(&mut app).expect("run");
 }

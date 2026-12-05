@@ -89,6 +89,7 @@ impl Input {
         if event.state != ElementState::Pressed {
             return;
         }
+        crate::ui::GLYPHS.store(crate::ui::GLYPHS_KEYBOARD, std::sync::atomic::Ordering::Relaxed);
         if self.text_mode {
             let special = match code {
                 KeyCode::Backspace => Some(Action::Erase),
@@ -139,6 +140,9 @@ impl Input {
         while let Some(ev) = g.next_event() {
             match ev.event {
                 EventType::ButtonPressed(b, _) => {
+                    let pad = g.gamepad(ev.id);
+                    let fam = crate::ui::pad_family(pad.name(), pad.vendor_id());
+                    crate::ui::GLYPHS.store(fam, std::sync::atomic::Ordering::Relaxed);
                     let a = match b {
                         Button::DPadUp => Some(Action::Up),
                         Button::DPadDown => Some(Action::Down),

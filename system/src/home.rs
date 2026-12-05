@@ -556,14 +556,14 @@ impl Home {
                 for &a in actions {
                     screen.handle(a, audio);
                 }
-                if let Some(p) = screen.playing_changed.take() {
-                    if p {
+                if let Some(p) = screen.phase_changed.take() {
+                    if p != crate::pcscreen::Phase::Off {
                         // the console goes quiet: the CD stops, the game has the speakers
                         if let Some(cd) = &mut self.cd {
                             cd.stop();
                         }
                     }
-                    ctx.effects.push(crate::pages::Effect::PcPlaying(p));
+                    ctx.effects.push(crate::pages::Effect::PcPhase(p));
                 }
                 if screen.closed {
                     self.app = None;
@@ -831,10 +831,18 @@ impl Home {
     }
 
     pub fn in_game(&self) -> bool {
-        matches!(self.app, Some(App::Game(_)))
+        match &self.app {
+            Some(App::Game(_)) => true,
+            Some(App::Pc(pc)) => pc.playing(),
+            _ => false,
+        }
     }
 
     pub fn quit_game(&mut self, audio: &Audio) {
+        if let Some(App::Pc(pc)) = &mut self.app {
+            pc.stop_game();
+            return;
+        }
         if let Some(App::Game(g)) = &mut self.app {
             g.stop(audio);
             self.app = None;

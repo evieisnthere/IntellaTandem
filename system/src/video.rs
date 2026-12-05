@@ -18,7 +18,7 @@ struct U {
     mode: f32,         // 0 digital, 1 component, 2 s-video, 3 composite
     time: f32,
     crt: f32,          // TV effect strength: 0 off, 1 standard
-    _pad: f32,
+    overlay: f32,      // 1: drawn over a PC game: straight alpha out, no TV effects
 };
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -41,7 +41,15 @@ fn src(uv: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs(v: VO) -> @location(0) vec4<f32> {
     let uv = (v.pos.xy - u.rect.xy) / u.rect.zw;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    let outside = uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0;
+    if (u.overlay > 0.5) {
+        // over a PC game: the console's pixels are premultiplied; the game shows through
+        if (outside) {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+        return textureSampleLevel(tex, samp, uv, 0.0);
+    }
+    if (outside) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     var c = src(uv);
@@ -84,7 +92,7 @@ struct Uniforms {
     mode: f32,
     time: f32,
     crt: f32,
-    _pad: f32,
+    overlay: f32,
 }
 
 pub struct Video {
@@ -97,6 +105,8 @@ pub struct Video {
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
+    /// Drawing over a PC game (see host.rs): transparent where nothing's drawn.
+    pub overlay: bool,
 }
 
 impl Video {
@@ -127,6 +137,13 @@ impl Video {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("surface not supported by adapter")?;
         config.present_mode = wgpu::PresentMode::AutoVsync;
+        // Inside gamescope the window can be drawn over games, so it needs alpha.
+        if crate::host::inside_gamescope() {
+            let modes = surface.get_capabilities(&adapter).alpha_modes;
+            if let Some(m) = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::Inherit].into_iter().find(|m| modes.contains(m)) {
+                config.alpha_mode = m;
+            }
+        }
         surface.configure(&device, &config);
 
         // Match the texture's colour space to the surface so values pass through.
@@ -232,7 +249,7 @@ impl Video {
             cache: None,
         });
 
-        Ok(Video { window, surface, device, queue, config, texture, uniforms, bind_group, pipeline })
+        Ok(Video { window, surface, device, queue, config, texture, uniforms, bind_group, pipeline, overlay: false })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -284,7 +301,7 @@ impl Video {
                 Crt::Standard => 1.0,
                 Crt::Strong => 1.7,
             },
-            _pad: 0.0,
+            overlay: if self.overlay { 1.0 } else { 0.0 },
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
 
@@ -306,7 +323,7 @@ impl Video {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(if self.overlay { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

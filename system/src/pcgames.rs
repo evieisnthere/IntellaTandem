@@ -521,6 +521,28 @@ impl Session {
         self.state
     }
 
+    /// Close the game: its process and everything it started.
+    pub fn stop(&mut self) {
+        let mut roots: Vec<i32> = Vec::new();
+        if let Some(c) = &self.child {
+            roots.push(c.id() as i32);
+        }
+        if let Some(m) = &self.game.marker {
+            roots.extend(pids_with(m));
+        }
+        let mut all = roots.clone();
+        all.extend(descendants(&roots));
+        for pid in all {
+            // SAFETY: plain signal to a process of ours.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        if let Some(c) = &self.child {
+            // it was started in its own session: the whole group
+            unsafe { libc::kill(-(c.id() as i32), libc::SIGTERM) };
+        }
+        self.state = State::Ended;
+    }
+
     pub fn seconds(&self) -> f32 {
         self.started.elapsed().as_secs_f32()
     }
@@ -528,8 +550,41 @@ impl Session {
 
 /// Whether any of this user's processes has `marker` in its command line.
 pub fn running_with(marker: &str) -> bool {
+    !pids_with(marker).is_empty()
+}
+
+/// Every process started (directly or not) by one of `roots`.
+fn descendants(roots: &[i32]) -> Vec<i32> {
+    let mut parent: Vec<(i32, i32)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/proc") {
+        for e in rd.flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+            if let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) {
+                // "pid (comm) state ppid ...": comm may hold spaces, so split after ')'
+                if let Some(ppid) = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)).and_then(|s| s.parse().ok()) {
+                    parent.push((pid, ppid));
+                }
+            }
+        }
+    }
+    let mut out: Vec<i32> = Vec::new();
+    let mut frontier = roots.to_vec();
+    while let Some(p) = frontier.pop() {
+        for &(c, pp) in &parent {
+            if pp == p && !out.contains(&c) && !roots.contains(&c) {
+                out.push(c);
+                frontier.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Processes with `marker` in their command line (not the launcher asking for it).
+fn pids_with(marker: &str) -> Vec<i32> {
+    let mut found = Vec::new();
     let me = std::process::id();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+    let Ok(rd) = std::fs::read_dir("/proc") else { return found };
     for e in rd.flatten() {
         let name = e.file_name();
         let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
@@ -546,11 +601,11 @@ pub fn running_with(marker: &str) -> bool {
                 continue;
             }
             if line.contains(marker) {
-                return true;
+                found.push(pid as i32);
             }
         }
     }
-    false
+    found
 }
 
 #[cfg(test)]

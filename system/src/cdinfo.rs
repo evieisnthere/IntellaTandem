@@ -63,14 +63,14 @@ pub fn disc_id(tracks: &[Track], leadout: u32) -> Option<String> {
 pub fn id_for(src: &Source, tracks: &[Track]) -> Option<String> {
     let real = match src {
         Source::Device(_) => true,
-        Source::Image(p) => p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cue")),
+        Source::Image(p) => crate::cue::is_cd_image(p),
         Source::Folder(_) => false,
     };
     if !real {
         return None;
     }
     let lead = match src {
-        Source::Image(p) => crate::cue::parse(p)?.leadout,
+        Source::Image(p) => crate::cue::load(p)?.leadout,
         _ => tracks.last().map(|t| t.start + t.sectors)?,
     };
     disc_id(tracks, lead)

@@ -25,8 +25,8 @@ pub enum Effect {
     Refresh,
     /// Open the disc shelf over the home screen.
     OpenShelf,
-    /// A game on the PC started (true) or ended: the console steps aside.
-    PcPlaying(bool),
+    /// A game on the PC is starting, has the screen, or has ended.
+    PcPhase(crate::pcscreen::Phase),
 }
 
 pub struct Ctx<'a> {

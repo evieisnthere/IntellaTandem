@@ -259,7 +259,7 @@ impl Drop for CdPlayer {
 enum TrackReader {
     Device { file: std::fs::File, next: u32, end: u32 },
     /// Raw CD sectors in a .bin (from a cue sheet).
-    Bin { file: std::fs::File, pos: u64, end: u64 },
+    Bin { file: std::fs::File, pos: u64, end: u64, be: bool },
     Wav { samples: Vec<[f32; 2]>, pos: usize },
 }
 
@@ -275,8 +275,8 @@ fn open_track(src: &Source, tracks: &[Track], i: usize) -> Result<TrackReader, S
             let path: PathBuf = files.get(i).cloned().ok_or("track missing")?;
             Ok(TrackReader::Wav { samples: crate::music::decode(&path)?, pos: 0 })
         }
-        Source::Image(p) if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cue")) => {
-            let cue = crate::cue::parse(p).ok_or("Unreadable cue sheet")?;
+        Source::Image(p) if crate::cue::is_cd_image(p) => {
+            let cue = crate::cue::load(p).ok_or("Unreadable cue sheet")?;
             let ct = cue.tracks.iter().find(|c| c.lba == t.start && c.audio).ok_or("track missing")?;
             if crate::music::is_music(&ct.file) {
                 // one FLAC/WAV for the whole disc: cut this track out of it
@@ -285,8 +285,12 @@ fn open_track(src: &Source, tracks: &[Track], i: usize) -> Result<TrackReader, S
                 let b = (a + (ct.sectors * SECTOR_FRAMES) as usize).min(all.len());
                 return Ok(TrackReader::Wav { samples: all.get(a.min(b)..b).unwrap_or(&[]).to_vec(), pos: 0 });
             }
+            let len = ct.sectors as u64 * 2352;
+            // Never play noise: a track that doesn't read as audio is refused.
+            let layout = crate::cue::sniff(&ct.file, ct.offset, len, ct.motorola).ok_or("Not an audio track")?;
             let file = std::fs::File::open(&ct.file).map_err(|e| e.to_string())?;
-            Ok(TrackReader::Bin { file, pos: ct.offset, end: ct.offset + ct.sectors as u64 * 2352 })
+            let pos = ct.offset + layout.shift;
+            Ok(TrackReader::Bin { file, pos, end: pos + len, be: layout.big_endian })
         }
         Source::Image(_) => Err("Audio tracks can't be read from a disc image".into()),
     }
@@ -310,21 +314,25 @@ impl TrackReader {
                 *next += n;
                 Some(Ok(raw.chunks_exact(2).map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]).collect()))
             }
-            TrackReader::Bin { file, pos, end } => {
+            TrackReader::Bin { file, pos, end, be } => {
                 use std::os::unix::fs::FileExt;
                 if *pos >= *end {
                     return None;
                 }
                 let n = (CHUNK_SECTORS as u64 * 2352).min(*end - *pos) as usize;
                 let mut raw = vec![0u8; n];
-                let ok = file.read_exact_at(&mut raw, *pos).is_ok();
+                // the tail of a shifted track may run just past the file's end
+                let ok = file.read_at(&mut raw, *pos).is_ok_and(|got| got > 0);
                 *pos += n as u64;
                 if !ok {
                     return Some(Err("Read error".into()));
                 }
                 Some(Ok(raw
                     .chunks_exact(4)
-                    .map(|b| [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0, i16::from_le_bytes([b[2], b[3]]) as f32 / 32768.0])
+                    .map(|b| {
+                        let s = |x: u8, y: u8| (if *be { i16::from_be_bytes([x, y]) } else { i16::from_le_bytes([x, y]) }) as f32 / 32768.0;
+                        [s(b[0], b[1]), s(b[2], b[3])]
+                    })
                     .collect()))
             }
             TrackReader::Wav { samples, pos } => {

@@ -53,6 +53,16 @@ const PITCH_Y: f32 = 184.0;
 const X0: f32 = 40.0;
 const Y0: f32 = 116.0;
 
+/// Where a PC game is up to, as the console sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Off,
+    /// Asked to start; the console still shows "Starting…".
+    Starting,
+    /// It has the screen.
+    Running,
+}
+
 pub struct PcScreen {
     incoming: Arc<Mutex<Option<Vec<PcGame>>>>,
     games: Vec<PcGame>,
@@ -62,9 +72,9 @@ pub struct PcScreen {
     appear: f32,
     pub closed: bool,
     session: Option<Session>,
-    /// Set when a game starts (true) or ends (false): the console steps aside.
-    pub playing_changed: Option<bool>,
-    playing: bool,
+    /// Set when the game's phase changes: the console steps aside for it.
+    pub phase_changed: Option<Phase>,
+    phase: Phase,
     message: Option<(String, f32)>,
     time: f32,
 }
@@ -88,12 +98,34 @@ impl PcScreen {
                 }
             })
             .expect("pc library thread");
-        PcScreen { incoming, games: Vec::new(), ready: false, sel: 0, scroll: 0.0, appear: 0.0, closed: false, session: None, playing_changed: None, playing: false, message: None, time: 0.0 }
+        PcScreen { incoming, games: Vec::new(), ready: false, sel: 0, scroll: 0.0, appear: 0.0, closed: false, session: None, phase_changed: None, phase: Phase::Off, message: None, time: 0.0 }
     }
 
-    /// True while a PC game has the screen.
+    /// True while a PC game is starting or has the screen.
     pub fn playing(&self) -> bool {
-        self.playing
+        self.phase != Phase::Off
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn set_phase(&mut self, p: Phase) {
+        if p != self.phase {
+            self.phase = p;
+            self.phase_changed = Some(p);
+        }
+    }
+
+    /// Quit Game from the quick menu.
+    pub fn stop_game(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.stop();
+            let t = mmss(s.seconds());
+            self.message = Some((format!("Game closed · played {t}"), 3.0));
+        }
+        self.session = None;
+        self.set_phase(Phase::Off);
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -116,12 +148,15 @@ impl PcScreen {
         self.scroll += (target - self.scroll) * (1.0 - (-dt * 12.0).exp());
         if let Some(s) = &mut self.session {
             let st = s.poll();
-            let want = st == State::Running || st == State::Starting;
-            if want != self.playing {
-                self.playing = want;
-                self.playing_changed = Some(want);
-            }
-            match st {
+            let phase = match st {
+                State::Starting => Phase::Starting,
+                State::Running => Phase::Running,
+                _ => Phase::Off,
+            };
+            let s_state = st;
+            self.set_phase(phase);
+            let Some(s) = &mut self.session else { return };
+            match s_state {
                 State::Ended => {
                     let t = mmss(s.seconds());
                     self.message = Some((format!("Welcome back · played {t}"), 3.0));
@@ -142,8 +177,7 @@ impl PcScreen {
             if s.state == State::Starting && a == Action::Back {
                 ui::close_sound(audio);
                 self.session = None;
-                self.playing = false;
-                self.playing_changed = Some(false);
+                self.set_phase(Phase::Off);
             }
             return;
         }
@@ -181,8 +215,7 @@ impl PcScreen {
                     Ok(s) => {
                         ui::confirm_sound(audio);
                         self.session = Some(s);
-                        self.playing = true;
-                        self.playing_changed = Some(true);
+                        self.set_phase(Phase::Starting);
                     }
                     Err(e) => {
                         ui::thud(audio);

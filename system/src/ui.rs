@@ -767,6 +767,96 @@ impl Notifications {
     }
 }
 
+/// What the player last pressed a button on, so hints name the button they're
+/// holding: 0 Tandem pad / unknown, 1 keyboard, 2 Xbox-style, 3 PlayStation, 4 Nintendo.
+pub static GLYPHS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub const GLYPHS_TANDEM: u8 = 0;
+pub const GLYPHS_KEYBOARD: u8 = 1;
+pub const GLYPHS_XBOX: u8 = 2;
+pub const GLYPHS_PLAYSTATION: u8 = 3;
+pub const GLYPHS_NINTENDO: u8 = 4;
+
+/// The family of a controller from its name and USB vendor id.
+pub fn pad_family(name: &str, vendor: Option<u16>) -> u8 {
+    let n = name.to_ascii_lowercase();
+    match vendor {
+        Some(0x054c) => return GLYPHS_PLAYSTATION,
+        Some(0x057e) => return GLYPHS_NINTENDO,
+        Some(0x045e) => return GLYPHS_XBOX,
+        _ => {}
+    }
+    if ["playstation", "dualshock", "dualsense", "ps3", "ps4", "ps5", "sony"].iter().any(|k| n.contains(k)) {
+        GLYPHS_PLAYSTATION
+    } else if ["nintendo", "switch", "joy-con", "pro controller", "8bitdo"].iter().any(|k| n.contains(k)) {
+        GLYPHS_NINTENDO
+    } else if n.contains("tandem") {
+        GLYPHS_TANDEM
+    } else {
+        GLYPHS_XBOX // most PC pads (and Steam Input) use Xbox letters
+    }
+}
+
+enum Cap {
+    Text(String),
+    /// PlayStation face shapes: 0 cross, 1 circle, 2 square, 3 triangle
+    Shape(u8),
+}
+
+fn cap_for(key: &str) -> Cap {
+    let fam = GLYPHS.load(std::sync::atomic::Ordering::Relaxed);
+    let face = match key {
+        "I" => Some(0),
+        "II" => Some(1),
+        "III" => Some(2),
+        "IV" => Some(3),
+        _ => None,
+    };
+    let t = |s: &str| Cap::Text(s.into());
+    match (fam, face, key) {
+        (GLYPHS_KEYBOARD, Some(i), _) => t(["Enter", "Esc", "C", "V"][i]),
+        (GLYPHS_XBOX, Some(i), _) => t(["A", "B", "X", "Y"][i]),
+        (GLYPHS_NINTENDO, Some(i), _) => t(["B", "A", "Y", "X"][i]),
+        (GLYPHS_PLAYSTATION, Some(i), _) => Cap::Shape(i as u8),
+        (GLYPHS_KEYBOARD, None, "Start") => t("Tab"),
+        (GLYPHS_XBOX, None, "Start") => t("Menu"),
+        (GLYPHS_PLAYSTATION, None, "Start") => t("Options"),
+        (GLYPHS_NINTENDO, None, "Start") => t("+"),
+        (GLYPHS_KEYBOARD, None, "Home") => t("F1"),
+        _ => t(key),
+    }
+}
+
+fn draw_shape(pix: &mut Pixmap, shape: u8, cx: f32, cy: f32, a: f32) {
+    let col = [Rgba(60, 110, 200, 255), Rgba(210, 60, 70, 255), Rgba(200, 90, 170, 255), Rgba(40, 160, 130, 255)][shape as usize].alpha(a);
+    let r = 5.0;
+    match shape {
+        0 => {
+            gfx::line(pix, cx - r, cy - r, cx + r, cy + r, col, 1.8);
+            gfx::line(pix, cx - r, cy + r, cx + r, cy - r, col, 1.8);
+        }
+        1 => {
+            let n = 20;
+            for k in 0..n {
+                let (t0, t1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                gfx::line(pix, cx + r * t0.cos(), cy + r * t0.sin(), cx + r * t1.cos(), cy + r * t1.sin(), col, 1.6);
+            }
+        }
+        2 => {
+            for (x0, y0, x1, y1) in [(-r, -r, r, -r), (r, -r, r, r), (r, r, -r, r), (-r, r, -r, -r)] {
+                gfx::line(pix, cx + x0 * 0.9, cy + y0 * 0.9, cx + x1 * 0.9, cy + y1 * 0.9, col, 1.6);
+            }
+        }
+        _ => {
+            let p = [(0.0, -r), (r, r * 0.75), (-r, r * 0.75)];
+            for k in 0..3 {
+                let (q0, q1) = (p[k], p[(k + 1) % 3]);
+                gfx::line(pix, cx + q0.0, cy + q0.1, cx + q1.0, cy + q1.1, col, 1.6);
+            }
+        }
+    }
+}
+
 /// Button hints in the bottom right.
 pub fn hints_at(pix: &mut Pixmap, text: &mut Text, items: &[(&str, &str)], a: f32) {
     let mut x = 604.0;
@@ -774,10 +864,19 @@ pub fn hints_at(pix: &mut Pixmap, text: &mut Text, items: &[(&str, &str)], a: f3
         let lw = text.measure(Weight::Regular, label, 12.0);
         x -= lw;
         text.draw_shadowed(pix, Weight::Regular, label, 12.0, x, 452.0, Rgba::WHITE.alpha(0.85 * a), Align::Left);
-        let kw = text.measure(Weight::SemiBold, key, 10.5).max(9.0) + 10.0;
+        let cap = cap_for(key);
+        let kw = match &cap {
+            Cap::Text(k) => text.measure(Weight::SemiBold, k, 10.5).max(9.0) + 10.0,
+            Cap::Shape(_) => 19.0,
+        };
         x -= kw + 5.0;
         fill_rounded(pix, x, 437.0, kw, 19.0, 3.5, Rgba(235, 238, 242, 230).alpha(a));
-        text.draw(pix, Weight::SemiBold, key, 10.5, x + kw / 2.0, 450.5, Rgba(20, 22, 26, 255).alpha(a), Align::Center);
+        match &cap {
+            Cap::Text(k) => {
+                text.draw(pix, Weight::SemiBold, k, 10.5, x + kw / 2.0, 450.5, Rgba(20, 22, 26, 255).alpha(a), Align::Center);
+            }
+            Cap::Shape(sh) => draw_shape(pix, *sh, x + kw / 2.0, 446.5, a),
+        }
         x -= 18.0;
     }
 }

@@ -47,8 +47,8 @@ pub struct Shell {
     pub toggle_fullscreen: bool,
     /// Ask for the window back (a PC game just closed).
     pub focus_request: bool,
-    /// A PC game is running: input and sound are its.
-    pc_playing: bool,
+    /// Where a PC game is up to: while it runs, input and sound are its.
+    pc: crate::pcscreen::Phase,
     /// Names of connected gamepads (kept up to date by the host).
     pub pads: Vec<String>,
     pub pad: crate::runtime::PadState,
@@ -90,7 +90,7 @@ impl Shell {
             quit: false,
             toggle_fullscreen: false,
             focus_request: false,
-            pc_playing: false,
+            pc: crate::pcscreen::Phase::Off,
             pads: Vec::new(),
             pad: Default::default(),
             profile: None,
@@ -112,6 +112,16 @@ impl Shell {
             drive,
             bay_seen: 0,
             last_bay: BayA::NoDrive,
+        }
+    }
+
+    /// What the console's window should be to gamescope (see host.rs).
+    pub fn host_role(&self) -> crate::host::Role {
+        use crate::host::Role;
+        match self.pc {
+            crate::pcscreen::Phase::Running if self.quick.is_some() || self.shelf.is_some() => Role::Menu,
+            crate::pcscreen::Phase::Running => Role::Hidden,
+            _ => Role::Screen,
         }
     }
 
@@ -279,19 +289,26 @@ impl Shell {
     pub fn update(&mut self, dt: f32, actions: &[Action]) {
         self.time += dt;
         let actions = self.host_update(actions);
-        // A PC game has the controller: only Back (to stop waiting for one
-        // that hasn't started) reaches the console.
-        let actions: Vec<Action> = if self.pc_playing {
-            self.idle = 0.0;
-            actions.into_iter().filter(|a| *a == Action::Back).collect()
-        } else {
-            actions
+        // A PC game has the controller. Home still calls up the quick menu
+        // over it (which then has the controller), and Back gives up waiting
+        // for a game that hasn't started.
+        use crate::pcscreen::Phase;
+        let menu_up = self.quick.is_some() || self.shelf.is_some();
+        let actions: Vec<Action> = match self.pc {
+            Phase::Off => actions,
+            _ if menu_up => actions,
+            Phase::Starting => actions.into_iter().filter(|a| matches!(a, Action::Back | Action::Home)).collect(),
+            Phase::Running => actions.into_iter().filter(|a| *a == Action::Home).collect(),
         };
+        if self.pc != Phase::Off {
+            self.idle = 0.0;
+        }
         let paused = self.host_menu.is_some();
         if !paused {
             self.notes.tick(dt);
         }
-        let volume = if self.pc_playing { (0, 0) } else { (self.console.volume, self.console.ui_sounds) };
+        let quiet = self.pc != crate::pcscreen::Phase::Off && self.quick.is_none() && self.shelf.is_none();
+        let volume = if quiet { (0, 0) } else { (self.console.volume, self.console.ui_sounds) };
         if self.applied_volume != Some(volume) {
             self.audio.set_volume(volume.0, volume.1);
             self.applied_volume = Some(volume);
@@ -424,10 +441,12 @@ impl Shell {
                         Effect::Notify(t, icon) => self.notes.push(&t, icon, &self.audio),
                         Effect::Refresh => refresh = true,
                         Effect::OpenShelf => self.shelf = Some(ShelfView::new(&self.drive)),
-                        Effect::PcPlaying(p) => {
-                            self.pc_playing = p;
-                            if !p {
+                        Effect::PcPhase(p) => {
+                            self.pc = p;
+                            if p == crate::pcscreen::Phase::Off {
                                 self.focus_request = true;
+                                self.quick = None;
+                                self.shelf = None;
                             }
                         }
                         Effect::SignIn(p) => self.sign_in(p),
@@ -476,6 +495,22 @@ impl Shell {
     }
 
     pub fn draw(&mut self, pix: &mut Pixmap) {
+        // Over a running PC game only the menus are drawn; the rest is
+        // transparent and the game shows through (see host.rs).
+        if self.pc == crate::pcscreen::Phase::Running {
+            pix.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 0));
+            if self.quick.is_some() || self.shelf.is_some() {
+                pix.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 120));
+            }
+            self.notes.draw(pix, &mut self.text);
+            if let Some(q) = &self.quick {
+                q.draw(pix, &mut self.text);
+            }
+            if let Some(s) = &self.shelf {
+                s.draw(pix, &mut self.text);
+            }
+            return;
+        }
         let hour = self.hour();
         match &mut self.scene {
             Scene::Boot { t, .. } => {

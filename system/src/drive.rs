@@ -155,7 +155,7 @@ pub fn audio_cover(src: &Source) -> Option<Cover> {
     }
     let first = match src {
         Source::Folder(p) => crate::music::folder_tracks(p).into_iter().next(),
-        Source::Image(p) => crate::cue::parse(p).and_then(|c| c.tracks.first().map(|t| t.file.clone())).filter(|f| crate::music::is_music(f)),
+        Source::Image(p) => crate::cue::load(p).and_then(|c| c.tracks.first().map(|t| t.file.clone())).filter(|f| crate::music::is_music(f)),
         _ => None,
     }?;
     crate::music::embedded_cover(&first).is_some().then_some(Cover::Embedded(first))
@@ -288,6 +288,10 @@ fn find_discs(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             if !stem.exists() {
                 out.push(p.clone());
             }
+        } else if has_ext(p, &["bin"]) && !entries.iter().any(|q| has_ext(q, &["cue"])) {
+            // a .bin with no .cue: its sheet may have lost its extension,
+            // or there may be none at all (see cue::load)
+            out.push(p.clone());
         }
     }
 }
@@ -417,8 +421,8 @@ pub fn album_info(src: &Source) -> AlbumInfo {
                 info.titles.push(t.title.unwrap_or_else(|| shelf_name(&f).trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '.').to_string()));
             }
         }
-        Source::Image(p) if has_ext(p, &["cue"]) => {
-            if let Some(c) = crate::cue::parse(p) {
+        Source::Image(p) if crate::cue::is_cd_image(p) => {
+            if let Some(c) = crate::cue::load(p) {
                 info.album = c.title.clone();
                 info.artist = c.performer.clone();
                 info.titles = c.tracks.iter().filter(|t| t.audio).map(|t| t.title.clone().unwrap_or_default()).collect();
@@ -499,8 +503,8 @@ fn probe(src: &Source, previous: Option<&BayA>) -> BayA {
     match src {
         Source::Device(p) => probe_device(p, previous),
         Source::Image(p) => {
-            if has_ext(p, &["cue"]) {
-                let Some(cue) = crate::cue::parse(p) else { return BayA::NoAccess("Unreadable cue sheet".into()) };
+            if crate::cue::is_cd_image(p) {
+                let Some(cue) = crate::cue::load(p) else { return BayA::NoAccess("Unreadable cue sheet".into()) };
                 if !cue.tracks.is_empty() && cue.tracks.iter().all(|t| t.audio) {
                     let tracks = cue.tracks.iter().map(|t| Track { number: t.number, start: t.lba, sectors: t.sectors, audio: true }).collect();
                     return BayA::Loaded(Disc::Audio { tracks });
@@ -786,7 +790,7 @@ fn track_frames(f: &Path) -> u64 {
 pub fn read_source_file(src: &Source, name: &str) -> Option<Vec<u8>> {
     match src {
         Source::Folder(p) => std::fs::read(p.join(name)).ok(),
-        Source::Image(p) if has_ext(p, &["cue"]) => {
+        Source::Image(p) if crate::cue::is_cd_image(p) => {
             let r = crate::cue::SectorReader::open(p).ok()?;
             let read = |lba: u32, buf: &mut [u8]| r.read(lba, buf);
             let (_, lba, size) = iso_root(&read)?;
